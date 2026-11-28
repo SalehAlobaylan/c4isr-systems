@@ -16,6 +16,13 @@ import {
   type BenchmarkReport,
   type MonteCarloResult,
 } from './benchClient'
+import { WorldContextSelector } from './WorldContextSelector'
+import {
+  DEFAULT_WORLD_CONTEXT_CONFIG,
+  mergeWorldContextOverlay,
+  type WorldContextConfig,
+  type WorldContextPreviewResponse,
+} from './worldContextClient'
 
 interface BenchmarksPanelProps {
   pickingPoint: boolean
@@ -51,6 +58,8 @@ export function BenchmarksPanel({
   const [loading, setLoading] = useState(true)
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState('')
+  const [worldContext, setWorldContext] = useState<WorldContextConfig>(DEFAULT_WORLD_CONTEXT_CONFIG)
+  const [worldPreview, setWorldPreview] = useState<WorldContextPreviewResponse | null>(null)
   const hasFitted = useRef(false)
 
   const selectedEnv = useMemo(() => envs.find((e) => e.id === envId) ?? envs[0], [envs, envId])
@@ -109,8 +118,8 @@ export function BenchmarksPanel({
   }, [])
 
   useEffect(() => {
-    onOverlayChange(buildBenchOverlay(selectedEnv, point, mcResult))
-  }, [selectedEnv, point, mcResult, onOverlayChange])
+    onOverlayChange(mergeWorldContextOverlay(buildBenchOverlay(selectedEnv, point, mcResult), worldPreview))
+  }, [selectedEnv, point, mcResult, worldPreview, onOverlayChange])
 
   useEffect(() => {
     if (!pickingPoint || !selectedEnv) {
@@ -140,6 +149,7 @@ export function BenchmarksPanel({
         trials,
         windSigmaMps: windSigma,
         windAddEnuMps: [windAddE, -3, 0],
+        worldContext,
       })
       setMcResult(res)
       onNotice(
@@ -159,6 +169,7 @@ export function BenchmarksPanel({
       const rep = await runBenchmarkApi({
         biomes: envs.slice(0, 3).map((e) => e.id),
         seeds: [1001, 2002],
+        worldContext,
       })
       setLeaderboard(rep)
       onNotice(`Multi-biome AI benchmark completed in ${rep.elapsedS}s.`)
@@ -233,6 +244,18 @@ export function BenchmarksPanel({
           </div>
         )}
       </div>
+
+      {/* Real-World Data Bridge */}
+      {selectedEnv && (
+        <WorldContextSelector
+          environmentId={selectedEnv.id}
+          boundsWgs84={selectedEnv.boundsWgs84}
+          value={worldContext}
+          onChange={setWorldContext}
+          onPreviewChange={setWorldPreview}
+          onNotice={onNotice}
+        />
+      )}
 
       {/* 2. Monte Carlo Debris Probability Contours */}
       {selectedEnv && (
@@ -325,7 +348,33 @@ export function BenchmarksPanel({
                 Risk footprint: ≥5% <strong>{mcResult.riskArea5PctKm2} km²</strong> · ≥20%{' '}
                 <strong>{mcResult.riskArea20PctKm2} km²</strong> · Peak P(hit){' '}
                 <strong>{Math.round(mcResult.maxCellHitProbability * 100)}%</strong>
+                {mcResult.windSigmaUsedMps != null ? ` · σ=${mcResult.windSigmaUsedMps} m/s` : ''}
               </div>
+              {mcResult.airspaceDeconfliction && (
+                <div className="text-[11px]">
+                  Air/Sea Deconfliction:{' '}
+                  <strong
+                    className={
+                      mcResult.airspaceDeconfliction.warningLevel === 'HOLD_FIRE'
+                        ? 'text-rose-500'
+                        : mcResult.airspaceDeconfliction.warningLevel === 'ADVISORY'
+                          ? 'text-amber-500'
+                          : 'text-emerald-500'
+                    }
+                  >
+                    {mcResult.airspaceDeconfliction.warningLevel}
+                  </strong>
+                  {mcResult.airspaceDeconfliction.closestCallsign
+                    ? ` (${mcResult.airspaceDeconfliction.closestCallsign}${mcResult.airspaceDeconfliction.inReceptionGap ? ' · GAP' : ''})`
+                    : ''}
+                </div>
+              )}
+              {mcResult.compoundRoadHazards && mcResult.compoundRoadHazards.hazardBlockedRoadKm > 0 && (
+                <div className="text-[11px] text-amber-600 dark:text-amber-400">
+                  Compound Road Impact: <strong>{mcResult.compoundRoadHazards.hazardBlockedRoadKm.toFixed(2)} km</strong>{' '}
+                  hazard-closed · detour +{Math.round(mcResult.compoundRoadHazards.compoundDetourDelayS)}s
+                </div>
+              )}
               {mcResult.surrogatePreview && (
                 <div className="rounded border border-sky-400/40 bg-sky-500/10 p-1.5 text-[11px]">
                   <strong>ML Surrogate ({mcResult.surrogatePreview.inferenceMs} ms):</strong> Drift{' '}

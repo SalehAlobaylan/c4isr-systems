@@ -195,12 +195,54 @@ async function main() {
     roads: new THREE.Group(),
     sites: new THREE.Group(),
     rings: new THREE.Group(),
+    hazards: new THREE.Group(),
     civil: new THREE.Group(),
     truth: new THREE.Group(),
     obs: new THREE.Group(),
     debris: new THREE.Group(),
   };
   Object.values(groups).forEach((g) => scene.add(g));
+  let lastHazardSig = '';
+  function renderWorldHazards(hazardsList) {
+    const list = Array.isArray(hazardsList) ? hazardsList : [];
+    const sig = list.map((h) => `${h.id}:${h.radiusM}:${h.kind}`).join('|');
+    if (sig === lastHazardSig && groups.hazards.children.length > 0) return;
+    lastHazardSig = sig;
+    disposeGroup(groups.hazards);
+    for (const hz of list) {
+      if (!hz.centerEnu) continue;
+      const hp = enuToThree(hz.centerEnu);
+      const r = Math.max(80, Number(hz.radiusM || 450));
+      if (hz.kind === 'thermal_smoke_plume') {
+        const topAgl = Math.max(200, Number(hz.plumeTopAglM || 650));
+        const plume = new THREE.Mesh(
+          new THREE.CylinderGeometry(r * 1.15, r * 0.82, topAgl, 28, 1, false),
+          new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.22, depthWrite: false, side: THREE.DoubleSide })
+        );
+        plume.position.set(hp.x, hp.y + topAgl * 0.5, hp.z);
+        groups.hazards.add(plume);
+        const ember = new THREE.Mesh(
+          new THREE.CircleGeometry(r * 0.45, 24),
+          new THREE.MeshBasicMaterial({ color: 0xff5722, transparent: true, opacity: 0.36, side: THREE.DoubleSide, depthWrite: false })
+        );
+        ember.rotation.x = -Math.PI / 2;
+        ember.position.set(hp.x, hp.y + 8, hp.z);
+        groups.hazards.add(ember);
+      } else {
+        const col = hz.kind === 'flood_closure' ? 0x0ea5e9 : 0xe11d48;
+        const ring = makeCircle(r, col, 10);
+        ring.position.copy(hp);
+        groups.hazards.add(ring);
+        const disc = new THREE.Mesh(
+          new THREE.CircleGeometry(r, 36),
+          new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false })
+        );
+        disc.rotation.x = -Math.PI / 2;
+        disc.position.set(hp.x, hp.y + 7, hp.z);
+        groups.hazards.add(disc);
+      }
+    }
+  }
 
   let replay = null;
   let loadedManifest = null;
@@ -392,24 +434,49 @@ async function main() {
       groups.rings.add(ring);
     }
 
-    // Civilian Airliners & Safety Cylinders
-    for (const ct of replay.civilianTraffic || []) {
+    function buildCivilActor(ct) {
       const grp = new THREE.Group();
-      const body = new THREE.Mesh(new THREE.ConeGeometry(28, 100, 6), new THREE.MeshStandardMaterial({ color: 0xe0f2fe, emissive: 0x0284c7, emissiveIntensity: 0.5 }));
-      body.rotation.x = Math.PI / 2;
+      const isAir = ct.kind !== 'commercial_vessel';
+      const body = new THREE.Mesh(
+        isAir ? new THREE.ConeGeometry(28, 100, 6) : new THREE.BoxGeometry(32, 18, 86),
+        new THREE.MeshStandardMaterial({
+          color: isAir ? 0xe0f2fe : 0x5eead4,
+          emissive: isAir ? 0x0284c7 : 0x0f766e,
+          emissiveIntensity: 0.5,
+        })
+      );
+      if (isAir) body.rotation.x = Math.PI / 2;
       grp.add(body);
-      if (ct.kind === 'civilian_airliner') {
+      if (isAir) {
         const wing = new THREE.Mesh(new THREE.BoxGeometry(120, 4, 24), new THREE.MeshStandardMaterial({ color: 0xbae6fd }));
         grp.add(wing);
-        const cyl = new THREE.Mesh(
-          new THREE.CylinderGeometry(ct.safety_radius_m || 1500, ct.safety_radius_m || 1500, (ct.safety_half_height_m || 450) * 2, 32, 1, true),
-          new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.08, side: THREE.DoubleSide, depthWrite: false })
-        );
-        grp.add(cyl);
       }
+      const sRad = ct.safety_radius_m || ct.safetyRadiusM || (isAir ? 1500 : 400);
+      const sHalfH = ct.safety_half_height_m || ct.safetyHalfHeightM || (isAir ? 450 : 120);
+      const cyl = new THREE.Mesh(
+        new THREE.CylinderGeometry(sRad, sRad, sHalfH * 2, 32, 1, true),
+        new THREE.MeshBasicMaterial({ color: isAir ? 0x38bdf8 : 0x14b8a6, transparent: true, opacity: 0.08, side: THREE.DoubleSide, depthWrite: false })
+      );
+      grp.add(cyl);
+      const gapHalo = new THREE.Mesh(
+        new THREE.RingGeometry(0.84, 1.0, 40),
+        new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.65, side: THREE.DoubleSide, depthWrite: false })
+      );
+      gapHalo.rotation.x = -Math.PI / 2;
+      gapHalo.visible = false;
+      grp.add(gapHalo);
       groups.civil.add(grp);
-      civilActors.push({ track: ct, group: grp });
+      return { track: ct, group: grp, gapHalo };
     }
+
+    // Civilian Airliners, Coastal Vessels & Reception-Gap Halos
+    for (const ct of replay.civilianTraffic || []) {
+      civilActors.push(buildCivilActor(ct));
+    }
+
+    // Public Evidence Hazards (FIRMS 3D smoke plumes + flood/seismic surface footprints)
+    lastHazardSig = '';
+    renderWorldHazards(replay.worldContext?.hazards || []);
 
     const tr = run.truth || null;
     const ownInts = tr?.interceptors || run.ownForceTelemetry?.interceptors || [];
@@ -558,13 +625,52 @@ async function main() {
     document.getElementById('time-slider').value = String(t);
     document.getElementById('time-readout').textContent = `t = ${t.toFixed(1)}s`;
 
-    // Civilian airliners
+    // Civilian airliners & coastal vessels (supports multi-waypoint historical playback + reception-gap halo)
     for (const a of civilActors) {
-      const s = a.track.start_enu, v = a.track.vel_enu;
-      const pos = enuToThree([s[0] + v[0] * t, s[1] + v[1] * t, s[2] + v[2] * t]);
-      const nxt = enuToThree([s[0] + v[0] * (t + 1), s[1] + v[1] * (t + 1), s[2] + v[2] * (t + 1)]);
+      let pos = null;
+      let nxt = null;
+      const samps = a.track.samples;
+      if (samps && samps.length >= 2) {
+        let i0 = 0;
+        for (let i = 0; i < samps.length - 1; i++) {
+          if (samps[i].tS <= t) i0 = i;
+          else break;
+        }
+        const s0 = samps[i0];
+        const s1 = samps[Math.min(i0 + 1, samps.length - 1)];
+        const dt = Math.max(1e-4, (s1.tS ?? 0) - (s0.tS ?? 0));
+        const u = Math.max(0, Math.min(1, (t - (s0.tS ?? 0)) / dt));
+        pos = enuToThree([
+          s0.enu[0] + (s1.enu[0] - s0.enu[0]) * u,
+          s0.enu[1] + (s1.enu[1] - s0.enu[1]) * u,
+          s0.enu[2] + (s1.enu[2] - s0.enu[2]) * u,
+        ]);
+        nxt = enuToThree(s1.enu);
+      } else {
+        const s = a.track.start_enu, v = a.track.vel_enu;
+        pos = enuToThree([s[0] + v[0] * t, s[1] + v[1] * t, s[2] + v[2] * t]);
+        nxt = enuToThree([s[0] + v[0] * (t + 1), s[1] + v[1] * (t + 1), s[2] + v[2] * (t + 1)]);
+      }
       a.group.position.copy(pos);
       if (pos.distanceToSquared(nxt) > 1e-4) a.group.lookAt(nxt);
+      if (a.gapHalo) {
+        let inGap = false;
+        let unc = 0;
+        for (const gp of a.track.gaps || []) {
+          if (t >= gp.fromS && t <= gp.toS) {
+            inGap = true;
+            const elapsed = Math.max(0, t - gp.fromS);
+            unc = a.track.kind === 'commercial_vessel' ? Math.min(450, 6 * elapsed) : Math.min(1800, 35 * elapsed);
+            break;
+          }
+        }
+        a.gapHalo.visible = inGap;
+        if (inGap) {
+          const pulse = 1 + 0.08 * Math.sin(t * 5.0);
+          const rad = Math.max(180, unc) * pulse;
+          a.gapHalo.scale.set(rad, rad, 1);
+        }
+      }
     }
 
     // Threats
@@ -667,6 +773,7 @@ async function main() {
   // --- Phase 4: Live Interactive Command-in-the-Loop Exercise (EXERCISE_OBSERVATION only) ---
   const SESSIONS_BASE = USES_GO_GATEWAY ? '/api/v1/sim-platform/sessions' : `${API_BASE}/sessions`;
   let liveSession = null;
+  let lastLiveSessionId = null;
   let liveAbort = null;
   let liveStepTimer = null;
   let livePaused = false;
@@ -696,6 +803,7 @@ async function main() {
   function syncLiveButtons() {
     const toggleBtn = document.getElementById('btn-live-toggle');
     const hfBtn = document.getElementById('btn-live-holdfire');
+    const expBtn = document.getElementById('btn-export-ledger');
     const badge = document.getElementById('live-badge');
     const isLive = Boolean(liveSession);
     if (toggleBtn) {
@@ -707,6 +815,13 @@ async function main() {
       hfBtn.disabled = !isLive;
       hfBtn.classList.toggle('active', Boolean(liveSession?.holdFire));
       hfBtn.textContent = liveSession?.holdFire ? '✅ Clear Hold Fire' : '🛑 Hold Fire';
+    }
+    if (expBtn) {
+      const sid = liveSession?.sessionId || lastLiveSessionId;
+      expBtn.disabled = !sid;
+      expBtn.title = sid
+        ? `Download immutable Live LVC world-context ledger JSON for session ${sid}`
+        : 'Start a Live LVC session to record & export world-context ledger JSON';
     }
     if (badge) {
       if (!isLive) {
@@ -806,12 +921,71 @@ async function main() {
       }
     });
 
-    // Live civilian airliners
-    const civById = new Map((obs.civilianTraffic || []).map((c) => [c.id, c]));
-    for (const a of civilActors) {
-      const liveC = civById.get(a.track.id);
-      if (liveC && liveC.enu) a.group.position.copy(enuToThree(liveC.enu));
+    // Live civilian airliners & vessels (upserts dynamically arriving live ADS-B/AIS tracks + gap halos)
+    const liveCivList = obs.civilianTraffic || [];
+    const existingById = new Map(civilActors.map((a) => [a.track.id, a]));
+    for (const liveC of liveCivList) {
+      let actor = existingById.get(liveC.id);
+      if (!actor && liveC.enu) {
+        const grp = new THREE.Group();
+        const isAir = liveC.kind !== 'commercial_vessel';
+        const body = new THREE.Mesh(
+          isAir ? new THREE.ConeGeometry(28, 100, 6) : new THREE.BoxGeometry(32, 18, 86),
+          new THREE.MeshStandardMaterial({
+            color: isAir ? 0xe0f2fe : 0x5eead4,
+            emissive: isAir ? 0x0284c7 : 0x0f766e,
+            emissiveIntensity: 0.5,
+          })
+        );
+        if (isAir) body.rotation.x = Math.PI / 2;
+        grp.add(body);
+        if (isAir) grp.add(new THREE.Mesh(new THREE.BoxGeometry(120, 4, 24), new THREE.MeshStandardMaterial({ color: 0xbae6fd })));
+        const sRad = liveC.safetyRadiusM || (isAir ? 1500 : 400);
+        const sHalfH = liveC.safetyHalfHeightM || (isAir ? 450 : 120);
+        grp.add(new THREE.Mesh(
+          new THREE.CylinderGeometry(sRad, sRad, sHalfH * 2, 32, 1, true),
+          new THREE.MeshBasicMaterial({ color: isAir ? 0x38bdf8 : 0x14b8a6, transparent: true, opacity: 0.08, side: THREE.DoubleSide, depthWrite: false })
+        ));
+        const gapHalo = new THREE.Mesh(
+          new THREE.RingGeometry(0.84, 1.0, 40),
+          new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.65, side: THREE.DoubleSide, depthWrite: false })
+        );
+        gapHalo.rotation.x = -Math.PI / 2;
+        gapHalo.visible = false;
+        grp.add(gapHalo);
+        groups.civil.add(grp);
+        actor = { track: liveC, group: grp, gapHalo };
+        civilActors.push(actor);
+        existingById.set(liveC.id, actor);
+      }
+      if (actor && liveC.enu) {
+        const nextPos = enuToThree(liveC.enu);
+        if (actor.group.position.distanceToSquared(nextPos) > 1e-3) {
+          actor.group.lookAt(nextPos);
+        }
+        actor.group.position.copy(nextPos);
+        if (actor.gapHalo) {
+          const inGap = Boolean(liveC.inGap);
+          actor.gapHalo.visible = inGap;
+          if (inGap) {
+            const rad = Math.max(180, Number(liveC.uncertaintyM || 350)) * (1 + 0.08 * Math.sin(vt * 5.0));
+            actor.gapHalo.scale.set(rad, rad, 1);
+          }
+        }
+      }
     }
+    if (Array.isArray(obs.hazards)) {
+      renderWorldHazards(obs.hazards);
+    }
+    const wbEl = document.getElementById('world-badges');
+    if (wbEl && (obs.worldContext || snap.worldContextStatus)) {
+      wbEl.innerHTML = formatWorldBadgesHtml(
+        obs.worldContext || replay?.worldContext?.provenance || null,
+        snap.worldLedgerCount ?? obs.worldLedgerCount ?? snap.worldContextStatus?.ledgerEntryCount ?? 0,
+        snap.worldContextStatus
+      );
+    }
+    renderWorldMetarStrip(obs.worldContext || replay?.worldContext?.provenance || null, replay?.worldContext?.weather || null);
 
     // Live battery magazines with interactive TOGGLE_BATTERY
     const batts = obs.batteries || [];
@@ -857,7 +1031,12 @@ async function main() {
     `;
     const evs = (obs.recentEvents || []).slice().reverse();
     document.getElementById('event-log').innerHTML = evs.length
-      ? evs.map((x) => `<div class="event-item"><span class="cyan">t=${x.tS}s</span> <span class="warn">${x.kind.replace(/_/g, ' ')}</span> ${x.command || x.trackId || ''} ${x.batteryId ? `← ${x.batteryId}` : ''}</div>`).join('')
+      ? evs.map((x) => {
+          const detail = x.kind === 'world_context_sync'
+            ? `${x.observedTraffic ?? 0} obs · vis ${x.visibilityKm ?? '—'}km${x.smokePlumes ? ` · ${x.smokePlumes} plumes` : ''}`
+            : `${x.command || x.trackId || ''} ${x.batteryId ? `← ${x.batteryId}` : ''}`;
+          return `<div class="event-item"><span class="cyan">t=${x.tS}s</span> <span class="warn">${x.kind.replace(/_/g, ' ')}</span> ${detail}</div>`;
+        }).join('')
       : '<span style="color:var(--muted);">Waiting for live operator or sensor events…</span>';
 
     if (snap.completed || snap.status === 'completed' || snap.status === 'stopped') {
@@ -884,9 +1063,93 @@ async function main() {
     // Restore replay view
     groups.truth.visible = document.getElementById('tog-truth')?.checked ?? true;
     groups.debris.visible = document.getElementById('tog-debris')?.checked ?? true;
+    groups.hazards.visible = document.getElementById('tog-hazards')?.checked ?? true;
     intActors.forEach((a) => { a.line.visible = true; });
-    if (replay) buildPolicyScene(activePolicy);
+    if (replay) {
+      buildPolicyScene(activePolicy);
+      const wbEl = document.getElementById('world-badges');
+      if (wbEl) wbEl.innerHTML = formatWorldBadgesHtml(replay.worldContext?.provenance || null, 0, null);
+      renderWorldMetarStrip(replay.worldContext?.provenance || null, replay.worldContext?.weather || null);
+    }
+    syncViewScopeUI('');
     statusEl.textContent = 'Returned to replay mode.';
+  }
+
+  function formatWorldBadgesHtml(prov, ledgerCount = 0, liveStatus = null) {
+    if (!prov && !liveStatus) return '';
+    const wcCls = (b) => (b === 'OBSERVED' ? 'good' : b === 'SYNTHETIC' ? 'warn' : '');
+    const mode = prov?.mode || liveStatus?.mode || 'synthetic_baseline';
+    let html = `<span class="badge ${mode === 'synthetic_baseline' ? 'warn' : 'good'}">WORLD: ${String(mode).replaceAll('_', ' ')}</span>`;
+    for (const b of prov?.badges || []) {
+      if (!b.badge || b.badge === 'NONE') continue;
+      html += `<span class="badge ${wcCls(b.badge)}" title="${b.origin || ''}">${b.layer.toUpperCase()}: ${b.badge}</span>`;
+    }
+    if (liveStatus && typeof liveStatus === 'object') {
+      const nTr = Number(liveStatus.liveTrackCount || 0);
+      const nUp = Number(liveStatus.updateCount || ledgerCount || 0);
+      html += `<span class="badge good" title="Live LVC polling active (${liveStatus.lastPolledAt || ''})">LVC LIVE · ${nTr} tracks · ×${nUp}</span>`;
+    } else if (ledgerCount > 0) {
+      html += `<span class="badge good">LVC SYNC ×${ledgerCount}</span>`;
+    }
+    return html;
+  }
+
+  function renderWorldMetarStrip(prov, weatherObj = null) {
+    const el = document.getElementById('world-metar-strip');
+    if (!el) return;
+    const stations = (prov?.weatherStations && prov.weatherStations.length
+      ? prov.weatherStations
+      : weatherObj?.stationIds) || [];
+    const windMps = prov?.surfaceWindMps ?? weatherObj?.windSpeedMps ?? null;
+    const visKm = prov?.visibilityKm ?? weatherObj?.visibilityKm ?? null;
+    const tempC = weatherObj?.temperatureC ?? null;
+    const smokeN = Number(prov?.smokePlumeCount ?? 0);
+    const hazN = Number(prov?.hazardCount ?? 0);
+    const obsTr = Number(prov?.trafficObservedCount ?? 0);
+    const mode = prov?.mode || 'synthetic_baseline';
+    const hasObserved = stations.length > 0 || windMps != null || visKm != null || hazN > 0 || obsTr > 0;
+    if (mode === 'synthetic_baseline' && !hasObserved) {
+      el.style.display = 'none';
+      el.textContent = '';
+      return;
+    }
+    const parts = [];
+    if (stations.length) parts.push(`METAR ${stations.slice(0, 3).join(',')}`);
+    else parts.push(mode === 'synthetic_baseline' ? 'ERA5' : 'WORLD');
+    if (windMps != null && Number.isFinite(Number(windMps))) parts.push(`Wind ${Number(windMps).toFixed(1)} m/s`);
+    if (visKm != null && Number.isFinite(Number(visKm))) parts.push(`Vis ${Number(visKm).toFixed(1)} km`);
+    if (tempC != null && Number.isFinite(Number(tempC))) parts.push(`${Number(tempC).toFixed(0)}°C`);
+    if (obsTr > 0) parts.push(`${obsTr} obs traffic`);
+    if (hazN > 0) parts.push(`${hazN} hazard${hazN === 1 ? '' : 's'}${smokeN > 0 ? ` (${smokeN} smoke)` : ''}`);
+    el.textContent = parts.join(' · ');
+    el.style.display = 'block';
+  }
+
+  async function exportLiveWorldLedger() {
+    const sid = liveSession?.sessionId || lastLiveSessionId;
+    if (!sid) return;
+    if (!USES_GO_GATEWAY) {
+      statusEl.textContent = 'LVC world-context ledger export requires EMAD Gateway (/api/v1/sim-platform).';
+      return;
+    }
+    statusEl.textContent = `Fetching LVC world-context ledger for ${sid}…`;
+    const res = await fetch(`${SESSIONS_BASE}/${encodeURIComponent(sid)}/world-ledger`, {
+      headers: apiHeaders(),
+      cache: 'no-store',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || data.message || `HTTP ${res.status}`);
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `emad-lvc-ledger-${sid}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const n = Number(data.entryCount ?? (data.entries || []).length ?? 0);
+    statusEl.textContent = `Exported LVC ledger (${n} ${n === 1 ? 'entry' : 'entries'}${data.blobKey ? ' · S3 archived' : ''}).`;
   }
 
   async function startLiveSession() {
@@ -895,6 +1158,16 @@ async function main() {
     const base = replay.sourceDraft ? JSON.parse(JSON.stringify(replay.sourceDraft)) : { environmentId: replay.environmentId };
     base.policy = activePolicy;
     base.timeScale = playSpeed;
+    if (!base.worldContext || base.worldContext.mode === 'synthetic_baseline') {
+      base.worldContext = {
+        mode: 'live_lvc_stream',
+        temporalLens: 'latest',
+        blendSyntheticFallback: true,
+        enableTraffic: true,
+        enableWeather: true,
+        enableHazards: true,
+      };
+    }
     statusEl.textContent = 'Starting live interactive Salvo exercise (EXERCISE_OBSERVATION)…';
     const res = await fetch(SESSIONS_BASE, {
       method: 'POST',
@@ -905,6 +1178,7 @@ async function main() {
     if (!res.ok) throw new Error(initSnap.error || `Live session HTTP ${res.status}`);
 
     liveSession = initSnap;
+    lastLiveSessionId = initSnap.sessionId;
     livePaused = false;
     playing = true;
     playBtn.textContent = '⏸ Pause';
@@ -1023,15 +1297,19 @@ async function main() {
     const threatBadge = replay.truthRedacted
       ? '<span class="badge warn">EXERCISE_OBSERVATION COP</span>'
       : `<span class="badge">${(replay.scenario.threats || []).length} threats</span>`;
+    const worldHtml = formatWorldBadgesHtml(replay.worldContext?.provenance || null, 0, '');
     document.getElementById('env-badges').innerHTML =
       threatBadge +
       `<span class="badge">${(replay.scenario.batteries || []).length} batteries</span>` +
-      `<span class="badge good">${replay.engineVersion}</span>`;
+      `<span class="badge good">${replay.engineVersion}</span>` +
+      `<span id="world-badges">${worldHtml}</span>`;
+    renderWorldMetarStrip(replay.worldContext?.provenance || null, replay.worldContext?.weather || null);
+    syncLiveButtons();
     statusEl.textContent = `Manifest ${replay.environment.manifestSha256.slice(0, 12)}… · Computed in ${replay.elapsedS}s`;
 
     const sw = document.getElementById('run-switcher');
     sw.innerHTML = ep.runs.filter((r) => r.status === 'completed')
-      .map((r) => `<option value="${r.jobId}" ${r.jobId === ep.jobId ? 'selected' : ''}>${r.jobId.slice(-6)} · ${r.threatCount}T</option>`)
+      .map((r) => `<option value="${r.jobId}" ${r.jobId === ep.jobId ? 'selected' : ''}>${r.jobId.slice(-6)}${r.threatCount != null ? ` · ${r.threatCount}T` : ''}</option>`)
       .join('');
 
     const polBtns = document.getElementById('policy-buttons');
@@ -1082,7 +1360,7 @@ async function main() {
     };
   });
 
-  const togMap = { 'tog-truth': groups.truth, 'tog-obs': groups.obs, 'tog-civil': groups.civil, 'tog-debris': groups.debris, 'tog-rings': groups.rings, 'tog-buildings': groups.buildings, 'tog-imagery': groups.imagery };
+  const togMap = { 'tog-truth': groups.truth, 'tog-obs': groups.obs, 'tog-civil': groups.civil, 'tog-hazards': groups.hazards, 'tog-debris': groups.debris, 'tog-rings': groups.rings, 'tog-buildings': groups.buildings, 'tog-imagery': groups.imagery };
   Object.entries(togMap).forEach(([id, g]) => {
     const el = document.getElementById(id);
     if (el) el.onchange = () => { g.visible = el.checked; };
@@ -1111,6 +1389,11 @@ async function main() {
     if (!liveSession) return;
     if (liveSession.holdFire) void sendLiveCommand('CLEAR_HOLD_FIRE', {});
     else void sendLiveCommand('HOLD_FIRE_ZONE', { enabled: true });
+  };
+  document.getElementById('btn-export-ledger').onclick = () => {
+    exportLiveWorldLedger().catch((err) => {
+      statusEl.textContent = `Ledger export error: ${err.message}`;
+    });
   };
   document.getElementById('time-slider').oninput = (e) => {
     if (liveSession) return;

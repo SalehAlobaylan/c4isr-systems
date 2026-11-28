@@ -1,14 +1,16 @@
-"""4D Atmospheric Wind, Air Density, and CAMS Dust Extinction Layer.
+"""4D Atmospheric Wind, Air Density, METAR Surface Assimilation, and CAMS Dust Extinction Layer.
 
 Reads retained ``emad.era5-pressure-subset.v1`` weather fields (either embedded
 inside a verified ``prepared.zip`` or provided as an external pinned JSON),
 enforces ``known_at`` cutoff semantics, converts pressure levels (hPa) to
 approximate geometric altitude using the International Standard Atmosphere
 (explicitly tagged as derived/modeled), applies a neutral boundary-layer power
-law below the lowest retained pressure level, optionally attaches CAMS dust
-concentration (converting ug/m^3 -> optical visibility via Koschmieder
-extinction), and falls back cleanly to a documented synthetic ISA regional
-profile when an environment has no embedded ERA5 grid.
+law below the lowest retained pressure level, optionally assimilates observed
+``PUBLIC_EVIDENCE`` NOAA METAR/SPECI surface wind/temperature/altimeter/visibility
+via smooth vertical exponential relaxation (``exp(-z_agl / 450 m)``), attaches
+CAMS dust optical visibility via Koschmieder extinction, and falls back cleanly
+to a documented synthetic ISA regional profile when an environment has no
+embedded ERA5 grid.
 """
 from __future__ import annotations
 
@@ -24,6 +26,7 @@ import numpy as np
 
 if TYPE_CHECKING:
     from .environment import EnvironmentModel
+    from .world_context import WorldContextBundle, WorldWeatherState
 
 # ISA constants for pressure-to-altitude conversion (derived/modeled approximation)
 P0_HPA = 1013.25
@@ -49,11 +52,16 @@ def pressure_hpa_to_isa_altitude_m(pressure_hpa: float) -> float:
     return (T0_K / LAPSE_K_PER_M) * (1.0 - (ratio ** exponent))
 
 
-def air_density_kg_m3(altitude_m: np.ndarray, temp_k: np.ndarray | None = None) -> np.ndarray:
+def air_density_kg_m3(
+    altitude_m: np.ndarray,
+    temp_k: np.ndarray | None = None,
+    *,
+    pressure_scale: float = 1.0,
+) -> np.ndarray:
     """Approximate air density rho(z) in kg/m^3 via ISA pressure + local temperature."""
     alt = np.maximum(np.asarray(altitude_m, dtype=np.float64), -200.0)
     t_isa = np.maximum(T0_K - LAPSE_K_PER_M * alt, 216.65)
-    p_pa = (P0_HPA * 100.0) * np.power(t_isa / T0_K, G0 / (R_DRY * LAPSE_K_PER_M))
+    p_pa = (P0_HPA * 100.0 * float(pressure_scale)) * np.power(t_isa / T0_K, G0 / (R_DRY * LAPSE_K_PER_M))
     t_use = np.asarray(temp_k, dtype=np.float64) if temp_k is not None else t_isa
     t_use = np.maximum(t_use, 180.0)
     return p_pa / (R_DRY * t_use)
@@ -89,7 +97,7 @@ def load_cams_dust(path: str | Path | None) -> dict[str, Any] | None:
 
 
 class AtmosphereModel:
-    """Derived 3D wind, air-density & dust-extinction field from EMAD ERA5 pressure-level data."""
+    """Derived 3D wind, air-density, METAR surface-blended & dust-extinction field."""
 
     def __init__(
         self,
@@ -99,6 +107,7 @@ class AtmosphereModel:
         env: "EnvironmentModel",
         override: AtmosphereOverrideConfig | None = None,
         cams_dust: dict[str, Any] | None = None,
+        metar_weather: "WorldWeatherState | None" = None,
     ) -> None:
         if document.get("schema") != "emad.era5-pressure-subset.v1":
             raise ValueError(f"Unsupported weather field schema: {document.get('schema')}")
@@ -109,6 +118,7 @@ class AtmosphereModel:
         self.env = env
         self.override = override or AtmosphereOverrideConfig()
         self.cams_dust = cams_dust
+        self.metar_weather = metar_weather
 
         valid_times: list[str] = list(document["validTimes"])
         self.valid_time = self.override.valid_time or valid_times[0]
@@ -172,6 +182,34 @@ class AtmosphereModel:
                     fill = float(np.median(valid_vals)) if len(valid_vals) > 0 else 0.0
                     layer[np.isnan(layer)] = fill
 
+        # Precompute METAR surface boundary-layer assimilation deltas if observed station weather exists
+        self._metar_d_we = 0.0
+        self._metar_d_wn = 0.0
+        self._metar_d_tk = 0.0
+        self._metar_pressure_scale = 1.0
+        self._has_metar_wind = False
+        self._has_metar_temp = False
+        if self.metar_weather is not None:
+            self._init_metar_deltas()
+
+    def _init_metar_deltas(self) -> None:
+        mw = self.metar_weather
+        if mw is None:
+            return
+        g_med = float(self.env.up_median)
+        we0, wn0, _, _, tk0 = self._sample_base(
+            np.array([0.0]), np.array([0.0]), np.array([g_med + 10.0]), ground_up_m=np.array([g_med])
+        )
+        if mw.has_observed_wind and mw.wind_enu_mps is not None and len(mw.wind_enu_mps) >= 2:
+            self._metar_d_we = float(mw.wind_enu_mps[0]) - float(we0[0])
+            self._metar_d_wn = float(mw.wind_enu_mps[1]) - float(wn0[0])
+            self._has_metar_wind = True
+        if mw.temperature_c is not None:
+            self._metar_d_tk = (float(mw.temperature_c) + 273.15) - float(tk0[0])
+            self._has_metar_temp = True
+        if mw.altimeter_hpa is not None and 850.0 <= float(mw.altimeter_hpa) <= 1080.0:
+            self._metar_pressure_scale = float(mw.altimeter_hpa) / P0_HPA
+
     @classmethod
     def synthetic_regional_fallback(
         cls,
@@ -179,6 +217,7 @@ class AtmosphereModel:
         *,
         override: AtmosphereOverrideConfig | None = None,
         cams_dust: dict[str, Any] | None = None,
+        metar_weather: "WorldWeatherState | None" = None,
         surface_wind_en: tuple[float, float] = (5.5, -2.5),
     ) -> "AtmosphereModel":
         """Create an explicitly labeled synthetic ISA + Shamal fallback when no local ERA5 file exists."""
@@ -210,6 +249,7 @@ class AtmosphereModel:
             env,
             override,
             cams_dust=cams_dust,
+            metar_weather=metar_weather,
         )
 
     @classmethod
@@ -220,6 +260,7 @@ class AtmosphereModel:
         external_path: str | Path | None = None,
         override: AtmosphereOverrideConfig | None = None,
         cams_dust_path: str | Path | None = None,
+        metar_weather: "WorldWeatherState | None" = None,
         allow_fallback: bool = True,
     ) -> "AtmosphereModel":
         """Load ERA5 weather field from embedded prepared.zip member, external path, or fallback."""
@@ -228,7 +269,15 @@ class AtmosphereModel:
             p = Path(external_path)
             if p.is_file():
                 raw = p.read_bytes()
-                return cls(json.loads(raw), hashlib.sha256(raw).hexdigest(), str(p), env, override, cams_dust=cams)
+                return cls(
+                    json.loads(raw),
+                    hashlib.sha256(raw).hexdigest(),
+                    str(p),
+                    env,
+                    override,
+                    cams_dust=cams,
+                    metar_weather=metar_weather,
+                )
             raise FileNotFoundError(f"Weather field file not found: {p}")
 
         for item in env.manifest.get("members", []):
@@ -242,13 +291,38 @@ class AtmosphereModel:
                     env,
                     override,
                     cams_dust=cams,
+                    metar_weather=metar_weather,
                 )
 
         if allow_fallback:
-            return cls.synthetic_regional_fallback(env, override=override, cams_dust=cams)
+            return cls.synthetic_regional_fallback(
+                env, override=override, cams_dust=cams, metar_weather=metar_weather
+            )
 
         raise FileNotFoundError(
             "No embedded weather-field member found in prepared.zip and no external weatherFieldPath supplied"
+        )
+
+    @classmethod
+    def from_world_context(
+        cls,
+        env: "EnvironmentModel",
+        bundle: "WorldContextBundle | None",
+        *,
+        external_path: str | Path | None = None,
+        override: AtmosphereOverrideConfig | None = None,
+        cams_dust_path: str | Path | None = None,
+        allow_fallback: bool = True,
+    ) -> "AtmosphereModel":
+        """Load ERA5/CAMS base atmosphere and assimilate observed METAR station weather when present."""
+        mw = bundle.weather if (bundle is not None and bundle.enable_weather) else None
+        return cls.load(
+            env,
+            external_path=external_path,
+            override=override,
+            cams_dust_path=cams_dust_path,
+            metar_weather=mw,
+            allow_fallback=allow_fallback,
         )
 
     def with_perturbation(self, add_en_mps: tuple[float, float], scale: float = 1.0) -> "AtmosphereModel":
@@ -262,8 +336,43 @@ class AtmosphereModel:
             boundary_layer_alpha=self.override.boundary_layer_alpha,
         )
         return AtmosphereModel(
-            self.document, self.source_sha256, self.source_label, self.env, ov, cams_dust=self.cams_dust
+            self.document,
+            self.source_sha256,
+            self.source_label,
+            self.env,
+            ov,
+            cams_dust=self.cams_dust,
+            metar_weather=self.metar_weather,
         )
+
+    def with_metar_weather(self, metar_weather: "WorldWeatherState | None") -> "AtmosphereModel":
+        """Return a copy assimilating fresh live METAR observations."""
+        return AtmosphereModel(
+            self.document,
+            self.source_sha256,
+            self.source_label,
+            self.env,
+            self.override,
+            cams_dust=self.cams_dust,
+            metar_weather=metar_weather,
+        )
+
+    def effective_visibility_km(self, default_km: float = 10.0) -> float:
+        """Return minimum (most limiting) meteorological visibility across METAR & CAMS dust."""
+        vals: list[float] = []
+        if self.metar_weather is not None and self.metar_weather.has_observed_visibility and self.metar_weather.visibility_km is not None:
+            vals.append(float(self.metar_weather.visibility_km))
+        if self.cams_dust is not None and self.cams_dust.get("derivedVisibilityKm") is not None:
+            vals.append(float(self.cams_dust["derivedVisibilityKm"]))
+        if not vals:
+            return float(default_km)
+        return round(min(vals), 2)
+
+    def gust_sigma_mps(self, default_sigma: float = 3.5) -> float:
+        """Return wind turbulence sigma derived from observed METAR gusts when available."""
+        if self.metar_weather is not None and self.metar_weather.wind_gust_sigma_mps is not None:
+            return float(self.metar_weather.wind_gust_sigma_mps)
+        return float(default_sigma)
 
     def _bilinear_level(self, grid_2d: np.ndarray, lons: np.ndarray, lats: np.ndarray) -> np.ndarray:
         if len(self.lons) == 1 or len(self.lats) == 1:
@@ -282,22 +391,13 @@ class AtmosphereModel:
             + tx * ty * grid_2d[r0 + 1, c0 + 1]
         )
 
-    def sample(
+    def _sample_base(
         self,
-        east: np.ndarray,
-        north: np.ndarray,
-        up_m: np.ndarray,
+        e_b: np.ndarray,
+        n_b: np.ndarray,
+        z_b: np.ndarray,
         ground_up_m: np.ndarray | None = None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Vectorized atmospheric query returning (wind_e, wind_n, wind_u, rho, temp_K)."""
-        e_arr = np.atleast_1d(np.asarray(east, dtype=np.float64))
-        n_arr = np.atleast_1d(np.asarray(north, dtype=np.float64))
-        u_arr = np.atleast_1d(np.asarray(up_m, dtype=np.float64))
-        shape = np.broadcast_shapes(e_arr.shape, n_arr.shape, u_arr.shape)
-        e_b = np.broadcast_to(e_arr, shape).ravel()
-        n_b = np.broadcast_to(n_arr, shape).ravel()
-        z_b = np.broadcast_to(u_arr, shape).ravel()
-
         lons, lats = self.env.enu_to_lonlat_fast(e_b, n_b)
         n_levels = len(self.level_altitudes_m)
 
@@ -324,13 +424,14 @@ class AtmosphereModel:
             wind_n = (1.0 - frac) * v_levels[idx_lo, cols] + frac * v_levels[idx_hi, cols]
             temp_k = (1.0 - frac) * t_levels[idx_lo, cols] + frac * t_levels[idx_hi, cols]
 
+        if ground_up_m is not None:
+            g_b = np.broadcast_to(np.atleast_1d(np.asarray(ground_up_m, dtype=np.float64)), z_b.shape).ravel()
+        else:
+            g_b = np.full_like(z_b, self.env.up_median)
+
         z_ref_msl = float(self.level_altitudes_m[0])
         below_ref = z_b < z_ref_msl
         if np.any(below_ref):
-            if ground_up_m is not None:
-                g_b = np.broadcast_to(np.atleast_1d(np.asarray(ground_up_m, dtype=np.float64)), shape).ravel()
-            else:
-                g_b = np.full_like(z_b, self.env.up_median)
             z_agl = np.maximum(z_b[below_ref] - g_b[below_ref], 5.0)
             ref_agl = np.maximum(z_ref_msl - g_b[below_ref], 50.0)
             factor = np.power(np.clip(z_agl / ref_agl, 0.02, 1.0), self.override.boundary_layer_alpha)
@@ -338,12 +439,50 @@ class AtmosphereModel:
             wind_n[below_ref] *= factor
             temp_k[below_ref] = t_levels[0, below_ref] + LAPSE_K_PER_M * (z_ref_msl - z_b[below_ref])
 
+        wind_u = np.zeros_like(wind_e)
+        rho = air_density_kg_m3(z_b, temp_k)
+        return wind_e, wind_n, wind_u, rho, temp_k
+
+    def sample(
+        self,
+        east: np.ndarray,
+        north: np.ndarray,
+        up_m: np.ndarray,
+        ground_up_m: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Vectorized atmospheric query returning (wind_e, wind_n, wind_u, rho, temp_K)."""
+        e_arr = np.atleast_1d(np.asarray(east, dtype=np.float64))
+        n_arr = np.atleast_1d(np.asarray(north, dtype=np.float64))
+        u_arr = np.atleast_1d(np.asarray(up_m, dtype=np.float64))
+        shape = np.broadcast_shapes(e_arr.shape, n_arr.shape, u_arr.shape)
+        e_b = np.broadcast_to(e_arr, shape).ravel()
+        n_b = np.broadcast_to(n_arr, shape).ravel()
+        z_b = np.broadcast_to(u_arr, shape).ravel()
+
+        if ground_up_m is not None:
+            g_b = np.broadcast_to(np.atleast_1d(np.asarray(ground_up_m, dtype=np.float64)), shape).ravel()
+        else:
+            g_b = np.full_like(z_b, self.env.up_median)
+
+        wind_e, wind_n, _, _, temp_k = self._sample_base(e_b, n_b, z_b, ground_up_m=g_b)
+
+        # Assimilate observed METAR surface weather smoothly into boundary layer (0-600 m AGL)
+        if self._has_metar_wind or self._has_metar_temp:
+            z_agl_all = np.maximum(z_b - g_b, 0.0)
+            if self._has_metar_wind:
+                blend_w = np.exp(-z_agl_all / 450.0)
+                wind_e = wind_e + self._metar_d_we * blend_w
+                wind_n = wind_n + self._metar_d_wn * blend_w
+            if self._has_metar_temp:
+                blend_t = np.exp(-z_agl_all / 600.0)
+                temp_k = temp_k + self._metar_d_tk * blend_t
+
         add_e, add_n, add_u = self.override.wind_add_enu_mps
         wind_e = wind_e * self.override.wind_scale + add_e
         wind_n = wind_n * self.override.wind_scale + add_n
         wind_u = np.full_like(wind_e, float(add_u))
 
-        rho = air_density_kg_m3(z_b, temp_k)
+        rho = air_density_kg_m3(z_b, temp_k, pressure_scale=self._metar_pressure_scale)
         return (
             wind_e.reshape(shape),
             wind_n.reshape(shape),
@@ -381,11 +520,15 @@ class AtmosphereModel:
             abs(self.override.wind_scale - 1.0) > 1e-9
             or any(abs(v) > 1e-9 for v in self.override.wind_add_enu_mps)
         )
-        derived_origin = (
-            "synthetic/isa-shamal-fallback"
-            if is_fallback
-            else ("synthetic/derived-from-era5" if is_modified else "derived-from-era5")
-        )
+        if self._has_metar_wind or (self.metar_weather is not None and self.metar_weather.has_observed_visibility):
+            derived_origin = "derived/metar+era5-blended"
+        elif is_fallback:
+            derived_origin = "synthetic/isa-shamal-fallback"
+        elif is_modified:
+            derived_origin = "synthetic/derived-from-era5"
+        else:
+            derived_origin = "derived-from-era5"
+
         return {
             "source": self.source_label,
             "sourceSha256": self.source_sha256,
@@ -394,11 +537,16 @@ class AtmosphereModel:
             "knownAt": self.override.known_at,
             "pressureHPa": [float(p) for p in self.pressures_hpa],
             "derivedIsaAltitudesM": [round(float(a), 1) for a in self.level_altitudes_m],
-            "verticalModel": "isa-hypsometric-plus-neutral-bl-power-law",
+            "verticalModel": (
+                "metar-surface-exponential-blend-plus-era5-hypsometric"
+                if self._has_metar_wind
+                else "isa-hypsometric-plus-neutral-bl-power-law"
+            ),
             "derivedOrigin": derived_origin,
             "physicalAccuracy": "UNKNOWN",
             "windScale": self.override.wind_scale,
-            "windAddEnuMps": list(self.override.wind_add_enu_mps),
+            "windAddEnuMps": [float(v) for v in self.override.wind_add_enu_mps],
             "camsDust": self.cams_dust,
-            "profileAtOrigin": self.profile_summary(0.0, 0.0),
+            "metarWeather": self.metar_weather.to_dict() if self.metar_weather is not None else None,
+            "effectiveVisibilityKm": self.effective_visibility_km(),
         }

@@ -26,6 +26,13 @@ import {
   type CovSensorType,
   type CovSetupDraft,
 } from './coverageClient'
+import { WorldContextSelector } from './WorldContextSelector'
+import {
+  DEFAULT_WORLD_CONTEXT_CONFIG,
+  mergeWorldContextOverlay,
+  type WorldContextConfig,
+  type WorldContextPreviewResponse,
+} from './worldContextClient'
 
 interface CoverageSetupPanelProps {
   activeTool: CovPlacementTool
@@ -87,6 +94,8 @@ export function CoverageSetupPanel({
   const [stealthRoute, setStealthRoute] = useState<CovAdversarialRoute | null>(null)
   const [stealthBusy, setStealthBusy] = useState(false)
   const [exportStatus, setExportStatus] = useState('')
+  const [worldContext, setWorldContext] = useState<WorldContextConfig>(DEFAULT_WORLD_CONTEXT_CONFIG)
+  const [worldPreview, setWorldPreview] = useState<WorldContextPreviewResponse | null>(null)
   const hasFittedInitial = useRef(false)
 
   const selectedEnv = useMemo(
@@ -177,11 +186,16 @@ export function CoverageSetupPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Keep 2D MapLibre overlay synchronized with draft + completed blind-spot polygons + stealth path
+  // Keep 2D MapLibre overlay synchronized with draft + completed blind-spot polygons + stealth path + world context
   useEffect(() => {
     const result = showResultOverlay && activeJob?.status === 'completed' ? activeJob.resultOverlay : null
-    onOverlayChange(buildCoverageOverlay(selectedEnv, draft ?? undefined, result, overlayMode, stealthRoute))
-  }, [selectedEnv, draft, activeJob, showResultOverlay, overlayMode, stealthRoute, onOverlayChange])
+    onOverlayChange(
+      mergeWorldContextOverlay(
+        buildCoverageOverlay(selectedEnv, draft ?? undefined, result, overlayMode, stealthRoute),
+        worldPreview,
+      ),
+    )
+  }, [selectedEnv, draft, activeJob, showResultOverlay, overlayMode, stealthRoute, worldPreview, onOverlayChange])
 
   // Interactive map placement clicks
   useEffect(() => {
@@ -320,7 +334,7 @@ export function CoverageSetupPanel({
     }
 
     try {
-      const job = await startCovRun(draft, jobId)
+      const job = await startCovRun({ ...draft, worldContext }, jobId)
       setActiveJob(job)
       setRuns((prev) => [job, ...prev.filter((x) => x.jobId !== job.jobId)])
     } catch (e) {
@@ -401,6 +415,7 @@ export function CoverageSetupPanel({
         assetLat: asset?.lat,
         jammers: draft.jammers ?? [],
         sensors: draft.sensors,
+        worldContext,
       })
       setStealthRoute(res)
       onNotice(
@@ -565,6 +580,17 @@ export function CoverageSetupPanel({
           </>
         )}
       </div>
+
+      {draft && selectedEnv && (
+        <WorldContextSelector
+          environmentId={draft.environmentId}
+          boundsWgs84={selectedEnv.boundsWgs84}
+          value={worldContext}
+          onChange={setWorldContext}
+          onPreviewChange={setWorldPreview}
+          onNotice={onNotice}
+        />
+      )}
 
       {draft && selectedEnv && (
         <>

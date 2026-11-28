@@ -49,6 +49,7 @@ def evaluate_layout(
     grid: AnalysisGrid,
     weights: np.ndarray,
     route_samples: dict[str, dict[str, np.ndarray]],
+    smoke_plumes: list[Any] | None = None,
 ) -> dict[str, Any]:
     floors_list = []
     sensors_out = []
@@ -61,6 +62,7 @@ def evaluate_layout(
             rng,
             include_buildings=scenario.include_buildings,
             jammers=scenario.jammers,
+            smoke_plumes=smoke_plumes,
         )
         floors_list.append(f)
         site_up, ant_up = sensor_site_up(obs, s)
@@ -120,6 +122,7 @@ def evaluate_layout(
         agl_m=primary_agl,
         include_buildings=scenario.include_buildings,
         jammers=scenario.jammers,
+        smoke_plumes=smoke_plumes,
     )
     curve = coverage_curve(floors, weights, grid)
     return {
@@ -180,6 +183,7 @@ def run_coverage(
     cache: CandidateFloorCache | None = None,
     cache_scope: tuple[Any, ...] = (),
     on_stage: Any = None,
+    world_context: Any = None,
 ) -> dict[str, Any]:
     """Evaluate baseline layout, optimize placement (optional), and assemble the replay bundle."""
     t0 = time.perf_counter()
@@ -188,13 +192,23 @@ def run_coverage(
         if on_stage:
             on_stage(msg)
 
+    wc = world_context if world_context is not None else (scenario.extra or {}).get("worldContext")
+    smoke_plumes = wc.smoke_plumes() if (wc is not None and hasattr(wc, "smoke_plumes")) else []
+
     grid = AnalysisGrid.build(obs, cell_m=scenario.analysis_cell_m)
     weights = priority_weights(grid, scenario.assets, scenario.routes, route_weight=scenario.optimizer.route_weight)
     route_samples = {r.id: sample_route(r, obs, grid.cell_m * 0.5) for r in scenario.routes if len(r.points_enu) >= 2}
 
     stage("2/5 Computing baseline terrain + building viewsheds…")
     base = evaluate_layout(
-        sensors=scenario.sensors, scenario=scenario, env=env, obs=obs, grid=grid, weights=weights, route_samples=route_samples
+        sensors=scenario.sensors,
+        scenario=scenario,
+        env=env,
+        obs=obs,
+        grid=grid,
+        weights=weights,
+        route_samples=route_samples,
+        smoke_plumes=smoke_plumes,
     )
 
     opt_eval = None
@@ -229,13 +243,21 @@ def run_coverage(
             spec=scenario.optimizer,
             include_buildings=scenario.include_buildings,
             jammers=scenario.jammers,
+            smoke_plumes=smoke_plumes,
             cache=cache,
             cache_scope=cache_scope,
             extra_template=extra_template,
         )
         stage("4/5 Evaluating optimized layout & ingress-route warning times…")
         opt_eval = evaluate_layout(
-            sensors=result["sensors"], scenario=scenario, env=env, obs=obs, grid=grid, weights=weights, route_samples=route_samples
+            sensors=result["sensors"],
+            scenario=scenario,
+            env=env,
+            obs=obs,
+            grid=grid,
+            weights=weights,
+            route_samples=route_samples,
+            smoke_plumes=smoke_plumes,
         )
         gains = np.asarray(result["candidateGain"], dtype=np.float64)
         g_max = float(np.max(gains)) if gains.size and np.max(gains) > 0 else 1.0
@@ -324,14 +346,25 @@ def run_coverage(
         ),
     }
     weather = scenario.weather
+    scen_dict = scenario.to_dict()
+    if isinstance(scen_dict.get("extra"), dict):
+        scen_dict["extra"] = {k: v for k, v in scen_dict["extra"].items() if k != "worldContext"}
+    wc_replay = (
+        wc.to_replay_dict(
+            atmosphere_origin="derived/metar+era5-blended" if "METAR" in weather.wind_source else "derived-from-era5"
+        )
+        if (wc is not None and hasattr(wc, "to_replay_dict"))
+        else None
+    )
     return {
         "schema": COVERAGE_REPLAY_SCHEMA,
         "engineVersion": COV_ENGINE_VERSION,
         "derivation": DERIVATION_LABEL,
         "generatedAt": dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
         "elapsedS": round(time.perf_counter() - t0, 3),
-        "scenario": {"scope": SCOPE_EXERCISE_INPUT, **scenario.to_dict()},
+        "scenario": {"scope": SCOPE_EXERCISE_INPUT, **scen_dict},
         "environment": env.metadata(),
+        "worldContext": wc_replay,
         "viewerContext": env.export_viewer_context(),
         "obstructionGrid": obs.metadata(),
         "grid": {

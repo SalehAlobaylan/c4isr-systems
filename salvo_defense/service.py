@@ -507,21 +507,27 @@ class SalvoService:
             try:
                 if cancel_ev.is_set():
                     raise RuntimeError("Job cancelled")
+                from sim_core.world_context import WorldContextBundle
+
+                world_ctx = WorldContextBundle.from_payload(payload, env, environment_id=preset.id)
                 ov = AtmosphereOverrideConfig(
                     wind_scale=spec.wind_scale,
                     wind_add_enu_mps=list(spec.wind_add_enu_mps),
                 )
-                atm = AtmosphereModel.load(
+                atm = AtmosphereModel.from_world_context(
                     env,
+                    world_ctx,
                     external_path=preset.weather_field_path,
                     override=ov,
                     cams_dust_path=preset.cams_dust_path,
                 )
                 with self._jobs_lock:
                     self._jobs[job_id]["stage"] = "2/3 Comparing Greedy vs Combinatorial Layered WTA…"
-                draft_clean = {k: v for k, v in payload.items() if k not in ("_sync", "jobId")}
+                draft_clean = {k: v for k, v in payload.items() if k not in ("_sync", "jobId", "worldContextBundle")}
                 draft_clean["environmentId"] = preset.id
-                replay = run_salvo_comparison(spec, env=env, atm=atm, surrogate=surrogate, source_draft=draft_clean)
+                replay = run_salvo_comparison(
+                    spec, env=env, atm=atm, surrogate=surrogate, source_draft=draft_clean, world_context=world_ctx
+                )
                 if cancel_ev.is_set():
                     raise RuntimeError("Job cancelled")
                 replay["jobId"] = job_id
@@ -539,6 +545,9 @@ class SalvoService:
                         comparison=replay["comparison"],
                         policies=replay["policies"],
                         elapsedS=replay["elapsedS"],
+                        worldContextMode=world_ctx.mode,
+                        worldContextSha256=world_ctx.context_sha256,
+                        worldContextSummary=(replay.get("worldContext") or {}).get("provenance"),
                         resultOverlay=overlay,
                     )
                     snap = dict(self._jobs[job_id])
@@ -563,16 +572,20 @@ class SalvoService:
             threading.Thread(target=execute, name=f"salvo-job-{job_id}", daemon=True).start()
         return self.get_run(job_id) or rec
 
-    # --- Live Interactive Salvo Sessions (Phase 4) ---
+    # --- Live Interactive Salvo Sessions (Phase 4 & Live LVC) ---
 
     def start_session(self, payload: dict[str, Any]) -> dict[str, Any]:
+        from sim_core.world_context import WorldContextBundle
+
         preset, env, spec = self.build_scenario(payload)
+        world_ctx = WorldContextBundle.from_payload(payload, env, environment_id=preset.id)
         ov = AtmosphereOverrideConfig(
             wind_scale=spec.wind_scale,
             wind_add_enu_mps=list(spec.wind_add_enu_mps),
         )
-        atm = AtmosphereModel.load(
+        atm = AtmosphereModel.from_world_context(
             env,
+            world_ctx,
             external_path=preset.weather_field_path,
             override=ov,
             cams_dust_path=preset.cams_dust_path,
@@ -591,6 +604,7 @@ class SalvoService:
             atm=atm,
             policy=policy,
             surrogate=surrogate,
+            world_context=world_ctx,
         )
         return sess.state_dict()
 

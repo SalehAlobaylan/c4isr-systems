@@ -757,10 +757,20 @@ async function init() {
 
     const firstRunObj = replay.runs[Object.keys(replay.runs)[0]];
     const threatKind = firstRunObj?.threatKind || 'one_way_uav';
+    const wcProv = replay.worldContext?.provenance || null;
+    const wcBadgeCls = (b) => (b === 'OBSERVED' ? 'good' : b === 'SYNTHETIC' ? 'warn' : '');
+    const wcHtml = wcProv
+      ? `<span class="badge ${wcProv.mode === 'synthetic_baseline' ? 'warn' : 'good'}">WORLD: ${wcProv.mode.replaceAll('_', ' ')}</span>` +
+        (wcProv.badges || [])
+          .filter((b) => b.badge && b.badge !== 'NONE')
+          .map((b) => `<span class="badge ${wcBadgeCls(b.badge)}" title="${b.origin || ''}">${b.layer.toUpperCase()}: ${b.badge}</span>`)
+          .join('')
+      : '';
     document.getElementById('badges').innerHTML =
       `<span class="badge">${threatKind.replaceAll('_', ' ')}</span>` +
       `<span class="badge">${replay.environment.buildingCount} buildings</span>` +
-      `<span class="badge warn">${replay.atmosphere.derivedOrigin}</span>`;
+      `<span class="badge warn">${replay.atmosphere.derivedOrigin}</span>` +
+      wcHtml;
 
     let draftForWhatIf = replay.sourceDraft || null;
     const wiStatus = document.getElementById('whatif-status');
@@ -818,10 +828,15 @@ async function init() {
 
     for (const ct of replay.civilianTraffic || []) {
       const grp = new THREE.Group();
-      const isAir = ct.kind === 'civilian_airliner';
+      const isAir = ct.kind !== 'commercial_vessel';
       const body = new THREE.Mesh(
         isAir ? new THREE.ConeGeometry(24, 90, 6) : new THREE.BoxGeometry(28, 16, 75),
-        new THREE.MeshStandardMaterial({ color: 0xe0f2fe, emissive: 0x0284c7, emissiveIntensity: 0.45, roughness: 0.3 })
+        new THREE.MeshStandardMaterial({
+          color: isAir ? 0xe0f2fe : 0x5eead4,
+          emissive: isAir ? 0x0284c7 : 0x0f766e,
+          emissiveIntensity: 0.45,
+          roughness: 0.3,
+        })
       );
       if (isAir) body.rotation.x = Math.PI / 2;
       grp.add(body);
@@ -831,32 +846,71 @@ async function init() {
           new THREE.MeshStandardMaterial({ color: 0xbae6fd, emissive: 0x0369a1, emissiveIntensity: 0.3 })
         );
         grp.add(wing);
-        // Translucent 1,500 m x 450 m civilian airspace safety cylinder
-        const cylGeo = new THREE.CylinderGeometry(
-          ct.safety_radius_m || 1500,
-          ct.safety_radius_m || 1500,
-          (ct.safety_half_height_m || 450) * 2,
-          36,
-          1,
-          true
-        );
-        const safetyCyl = new THREE.Mesh(
-          cylGeo,
-          new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.08, side: THREE.DoubleSide, depthWrite: false })
-        );
-        grp.add(safetyCyl);
       }
+      const sRad = ct.safety_radius_m || (isAir ? 1500 : 400);
+      const sHalfH = ct.safety_half_height_m || (isAir ? 450 : 120);
+      const safetyCyl = new THREE.Mesh(
+        new THREE.CylinderGeometry(sRad, sRad, sHalfH * 2, 36, 1, true),
+        new THREE.MeshBasicMaterial({ color: isAir ? 0x38bdf8 : 0x14b8a6, transparent: true, opacity: 0.08, side: THREE.DoubleSide, depthWrite: false })
+      );
+      grp.add(safetyCyl);
+      const gapHalo = new THREE.Mesh(
+        new THREE.RingGeometry(0.84, 1.0, 40),
+        new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.65, side: THREE.DoubleSide, depthWrite: false })
+      );
+      gapHalo.rotation.x = -Math.PI / 2;
+      gapHalo.visible = false;
+      grp.add(gapHalo);
       layerGroups.staticSites.add(grp);
       if (ct.samples && ct.samples.length >= 2) {
         const pathPts = ct.samples.map((s) => enuToThree(s.enu));
         const pathLine = new THREE.Line(
           new THREE.BufferGeometry().setFromPoints(pathPts),
-          new THREE.LineDashedMaterial({ color: 0x7dd3fc, dashSize: 90, gapSize: 55, transparent: true, opacity: 0.45 })
+          new THREE.LineDashedMaterial({ color: isAir ? 0x7dd3fc : 0x2dd4bf, dashSize: 90, gapSize: 55, transparent: true, opacity: 0.45 })
         );
         pathLine.computeLineDistances();
         layerGroups.staticSites.add(pathLine);
       }
-      civilianActors.push({ track: ct, group: grp });
+      civilianActors.push({ track: ct, group: grp, gapHalo });
+    }
+
+    // Public Evidence Hazards (FIRMS 3D smoke plumes + EONET/USGS surface footprints)
+    for (const hz of replay.worldContext?.hazards || []) {
+      if (!hz.centerEnu) continue;
+      const hp = enuToThree(hz.centerEnu);
+      const r = Math.max(80, Number(hz.radiusM || 450));
+      if (hz.kind === 'thermal_smoke_plume') {
+        const topAgl = Math.max(200, Number(hz.plumeTopAglM || 650));
+        const plume = new THREE.Mesh(
+          new THREE.CylinderGeometry(r * 1.15, r * 0.82, topAgl, 28, 1, false),
+          new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.22, depthWrite: false, side: THREE.DoubleSide })
+        );
+        plume.position.set(hp.x, hp.y + topAgl * 0.5, hp.z);
+        layerGroups.staticSites.add(plume);
+        const ember = new THREE.Mesh(
+          new THREE.CircleGeometry(r * 0.45, 24),
+          new THREE.MeshBasicMaterial({ color: 0xff5722, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false })
+        );
+        ember.rotation.x = -Math.PI / 2;
+        ember.position.set(hp.x, hp.y + 8, hp.z);
+        layerGroups.staticSites.add(ember);
+      } else {
+        const col = hz.kind === 'flood_closure' ? 0x0ea5e9 : 0xe11d48;
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(Math.max(10, r - 18), r, 48),
+          new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide, transparent: true, opacity: 0.72 })
+        );
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.set(hp.x, hp.y + 10, hp.z);
+        layerGroups.staticSites.add(ring);
+        const disc = new THREE.Mesh(
+          new THREE.CircleGeometry(r, 36),
+          new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide, transparent: true, opacity: 0.16, depthWrite: false })
+        );
+        disc.rotation.x = -Math.PI / 2;
+        disc.position.set(hp.x, hp.y + 7, hp.z);
+        layerGroups.staticSites.add(disc);
+      }
     }
 
     radarPos = enuToThree(replay.radarPositionEnu);
@@ -1306,14 +1360,53 @@ async function init() {
 
   function updateAtTime(t) {
     if (!currentRun) return;
-    // Propagate frozen civilian airliners & vessels smoothly in sync with replay clock
+    // Propagate civilian airliners & coastal vessels (supports multi-waypoint playback + reception-gap halo)
     for (const actor of civilianActors) {
-      const s = actor.track.start_enu;
-      const v = actor.track.vel_enu;
-      const pos = enuToThree([s[0] + v[0] * t, s[1] + v[1] * t, s[2] + v[2] * t]);
-      const nxt = enuToThree([s[0] + v[0] * (t + 1), s[1] + v[1] * (t + 1), s[2] + v[2] * (t + 1)]);
+      let pos = null;
+      let nxt = null;
+      const samps = actor.track.samples;
+      if (samps && samps.length >= 2) {
+        let i0 = 0;
+        for (let i = 0; i < samps.length - 1; i++) {
+          if (samps[i].tS <= t) i0 = i;
+          else break;
+        }
+        const s0 = samps[i0];
+        const s1 = samps[Math.min(i0 + 1, samps.length - 1)];
+        const dt = Math.max(1e-4, (s1.tS ?? 0) - (s0.tS ?? 0));
+        const u = Math.max(0, Math.min(1, (t - (s0.tS ?? 0)) / dt));
+        pos = enuToThree([
+          s0.enu[0] + (s1.enu[0] - s0.enu[0]) * u,
+          s0.enu[1] + (s1.enu[1] - s0.enu[1]) * u,
+          s0.enu[2] + (s1.enu[2] - s0.enu[2]) * u,
+        ]);
+        nxt = enuToThree(s1.enu);
+      } else {
+        const s = actor.track.start_enu;
+        const v = actor.track.vel_enu;
+        pos = enuToThree([s[0] + v[0] * t, s[1] + v[1] * t, s[2] + v[2] * t]);
+        nxt = enuToThree([s[0] + v[0] * (t + 1), s[1] + v[1] * (t + 1), s[2] + v[2] * (t + 1)]);
+      }
       actor.group.position.copy(pos);
       if (pos.distanceToSquared(nxt) > 1e-4) actor.group.lookAt(nxt);
+      if (actor.gapHalo) {
+        let inGap = false;
+        let unc = 0;
+        for (const gp of actor.track.gaps || []) {
+          if (t >= gp.fromS && t <= gp.toS) {
+            inGap = true;
+            const elapsed = Math.max(0, t - gp.fromS);
+            unc = actor.track.kind === 'commercial_vessel' ? Math.min(450, 6 * elapsed) : Math.min(1800, 35 * elapsed);
+            break;
+          }
+        }
+        actor.gapHalo.visible = inGap;
+        if (inGap) {
+          const pulse = 1 + 0.08 * Math.sin(t * 5.0);
+          const rad = Math.max(180, unc) * pulse;
+          actor.gapHalo.scale.set(rad, rad, 1);
+        }
+      }
     }
     const tr = currentRun.truth || null;
     const ownIntTraj = tr?.interceptorTrajectory || currentRun.ownForceTelemetry?.interceptorTrajectory || [];

@@ -24,6 +24,13 @@ import {
   type SalvoRunJob,
   type SalvoSetupDraft,
 } from './salvoClient'
+import { WorldContextSelector } from './WorldContextSelector'
+import {
+  DEFAULT_WORLD_CONTEXT_CONFIG,
+  mergeWorldContextOverlay,
+  type WorldContextConfig,
+  type WorldContextPreviewResponse,
+} from './worldContextClient'
 
 interface SalvoSetupPanelProps {
   activeTool: SalvoPlacementTool
@@ -78,6 +85,8 @@ export function SalvoSetupPanel({
   const [starting, setStarting] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
+  const [worldContext, setWorldContext] = useState<WorldContextConfig>(DEFAULT_WORLD_CONTEXT_CONFIG)
+  const [worldPreview, setWorldPreview] = useState<WorldContextPreviewResponse | null>(null)
   const hasFitted = useRef(false)
 
   const selectedEnv = useMemo(
@@ -141,8 +150,10 @@ export function SalvoSetupPanel({
 
   useEffect(() => {
     const resOverlay = activeJob?.status === 'completed' ? activeJob.resultOverlay : null
-    onOverlayChange(buildSalvoOverlay(selectedEnv, draft ?? undefined, resOverlay))
-  }, [selectedEnv, draft, activeJob, onOverlayChange])
+    onOverlayChange(
+      mergeWorldContextOverlay(buildSalvoOverlay(selectedEnv, draft ?? undefined, resOverlay), worldPreview),
+    )
+  }, [selectedEnv, draft, activeJob, worldPreview, onOverlayChange])
 
   useEffect(() => {
     if (!activeTool || !selectedEnv || !draft) {
@@ -219,7 +230,7 @@ export function SalvoSetupPanel({
     const href = `${health.viewerOrigin}/?run=${encodeURIComponent(jobId)}&mapOrigin=${encodeURIComponent(window.location.origin)}`
     if (autoOpen3D) openUrlInNewTab(href)
     try {
-      const job = await startSalvoRun(draft, jobId)
+      const job = await startSalvoRun({ ...draft, worldContext }, jobId)
       setActiveJob(job)
       setRuns((prev) => [job, ...prev.filter((x) => x.jobId !== job.jobId)])
     } catch (e) {
@@ -317,6 +328,18 @@ export function SalvoSetupPanel({
           </>
         )}
       </div>
+
+      {draft && selectedEnv && (
+        <WorldContextSelector
+          environmentId={draft.environmentId}
+          boundsWgs84={selectedEnv.boundsWgs84}
+          value={worldContext}
+          onChange={setWorldContext}
+          onPreviewChange={setWorldPreview}
+          onNotice={onNotice}
+          allowLiveLvc
+        />
+      )}
 
       {draft && selectedEnv && (
         <>
@@ -527,8 +550,12 @@ export function SalvoSetupPanel({
               onClick={() => void handleRun()}
             >
               <ShieldAlertIcon className="size-4" />
-              {submitting ? 'Simulating Multi-Threat Salvo…' : 'Run Salvo & Open 3D Workbench'}
-              <ExternalLinkIcon className="size-3.5" />
+              {submitting
+                ? 'Simulating Multi-Threat Salvo…'
+                : autoOpen3D
+                  ? 'Run Salvo & Open 3D Workbench'
+                  : 'Run Salvo'}
+              {autoOpen3D && <ExternalLinkIcon className="size-3.5" />}
             </button>
 
             {runs.length > 1 && (

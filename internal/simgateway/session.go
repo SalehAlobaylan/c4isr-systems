@@ -9,13 +9,15 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/SalehAlobaylan/c4isr-systems/internal/platform/access"
 )
 
-// SessionCommand represents a live operator command applied during an active
-// interactive Salvo exercise.
+// SessionCommand represents a live operator or world-context sync command
+// applied during an active interactive Salvo exercise.
 type SessionCommand struct {
 	ID      string         `json:"id"`
-	Kind    string         `json:"kind"` // SET_POLICY | HOLD_FIRE_ZONE | CLEAR_HOLD_FIRE | PRIORITIZE_TRACK | ENGAGE_TRACK | TOGGLE_SENSOR | TOGGLE_BATTERY
+	Kind    string         `json:"kind"` // SET_POLICY | HOLD_FIRE_ZONE | CLEAR_HOLD_FIRE | PRIORITIZE_TRACK | ENGAGE_TRACK | TOGGLE_SENSOR | TOGGLE_BATTERY | SYNC_WORLD_CONTEXT
 	Payload map[string]any `json:"payload"`
 	ActorID string         `json:"actorId"`
 	At      string         `json:"at"`
@@ -23,45 +25,56 @@ type SessionCommand struct {
 
 // LiveSessionSnapshot is the EXERCISE_OBSERVATION-only tick frame broadcast over SSE.
 type LiveSessionSnapshot struct {
-	SessionID   string           `json:"sessionId"`
-	Status      string           `json:"status"` // running | paused | completed | stopped
-	Tick        int              `json:"tick"`
-	VirtualS    float64          `json:"virtualTimeS"`
-	DurationS   float64          `json:"durationS"`
-	TimeScale   float64          `json:"timeScale"`
-	Policy      string           `json:"policy"`
-	HoldFire    bool             `json:"holdFire"`
-	ViewScope   string           `json:"viewScope"`
-	Observation json.RawMessage  `json:"observation,omitempty"`
-	Commands    []SessionCommand `json:"recentCommands,omitempty"`
-	RunID       string           `json:"finalRunId,omitempty"`
+	SessionID   string              `json:"sessionId"`
+	Status      string              `json:"status"` // running | paused | completed | stopped
+	Tick        int                 `json:"tick"`
+	VirtualS    float64             `json:"virtualTimeS"`
+	DurationS   float64             `json:"durationS"`
+	TimeScale   float64             `json:"timeScale"`
+	Policy      string              `json:"policy"`
+	HoldFire    bool                `json:"holdFire"`
+	ViewScope   string              `json:"viewScope"`
+	WorldMode   string              `json:"worldMode,omitempty"`
+	WorldStatus *WorldContextStatus `json:"worldContextStatus,omitempty"`
+	Observation json.RawMessage     `json:"observation,omitempty"`
+	Commands    []SessionCommand    `json:"recentCommands,omitempty"`
+	RunID       string              `json:"finalRunId,omitempty"`
 }
 
 type liveSession struct {
-	mu          sync.Mutex
-	id          string
-	status      string
-	tick        int
-	virtualS    float64
-	durationS   float64
-	timeScale   float64
-	policy      string
-	holdFire    bool
-	lastObs     json.RawMessage
-	pendingCmds []SessionCommand
-	recentCmds  []SessionCommand
-	finalRunID  string
-	cancel      context.CancelFunc
-	subs        map[chan LiveSessionSnapshot]struct{}
-	wake        chan struct{}
+	mu             sync.Mutex
+	id             string
+	status         string
+	tick           int
+	virtualS       float64
+	durationS      float64
+	timeScale      float64
+	policy         string
+	holdFire       bool
+	worldMode      string
+	worldReq       *WorldContextRequest
+	worldStatus    *WorldContextStatus
+	lastWorldHash  string
+	worldLedger    []WorldLedgerEntry
+	ledgerSaved    bool
+	ledgerBlobKey  string
+	lastObs        json.RawMessage
+	pendingCmds    []SessionCommand
+	recentCmds     []SessionCommand
+	finalRunID     string
+	cancel         context.CancelFunc
+	subs           map[chan LiveSessionSnapshot]struct{}
+	wake           chan struct{}
+	worldPollEvery time.Duration
 }
 
 // SessionCoordinator uses Go's goroutine virtual clock to drive step-by-step
 // Python SalvoStepSession ticks while handling concurrent multi-operator
-// commands and SSE fan-out cleanly.
+// commands, live LVC PUBLIC_EVIDENCE streaming, and SSE fan-out cleanly.
 type SessionCoordinator struct {
 	worker *WorkerClient
 	store  *Store
+	world  *WorldContextAssembler
 	logger *slog.Logger
 
 	mu       sync.RWMutex
@@ -80,14 +93,73 @@ func NewSessionCoordinator(worker *WorkerClient, store *Store, logger *slog.Logg
 	}
 }
 
+func (c *SessionCoordinator) SetWorldAssembler(world *WorldContextAssembler) {
+	c.world = world
+}
+
 func randomID(prefix string) string {
 	var b [6]byte
 	_, _ = rand.Read(b[:])
 	return prefix + hex.EncodeToString(b[:])
 }
 
+func statusFromBundle(b WorldContextBundle, updates, ledgerLen int) *WorldContextStatus {
+	smokeN := 0
+	for _, h := range b.Hazards {
+		if h.Kind == "thermal_smoke_plume" {
+			smokeN++
+		}
+	}
+	var stations []string
+	var visKm, windMps *float64
+	if b.Weather != nil {
+		stations = append([]string(nil), b.Weather.StationIDs...)
+		visKm = b.Weather.VisibilityKm
+		windMps = b.Weather.WindSpeedMps
+	}
+	return &WorldContextStatus{
+		Mode:             b.Mode,
+		ContextSha256:    b.ContextSha256,
+		LiveTrackCount:   len(b.Traffic),
+		WeatherStations:  stations,
+		VisibilityKm:     visKm,
+		SurfaceWindMps:   windMps,
+		ActiveHazards:    len(b.Hazards),
+		SmokePlumeCount:  smokeN,
+		LastPolledAt:     time.Now().UTC().Format(time.RFC3339),
+		UpdateCount:      updates,
+		LedgerEntryCount: ledgerLen,
+	}
+}
+
 func (c *SessionCoordinator) Start(ctx context.Context, payload map[string]any, actorID string) (LiveSessionSnapshot, error) {
-	status, raw, err := c.worker.DoJSON(ctx, "POST", "/api/salvo/sessions", payload)
+	workerPayload := make(map[string]any, len(payload)+2)
+	for k, v := range payload {
+		workerPayload[k] = v
+	}
+
+	envID, _ := payload["environmentId"].(string)
+	if envID == "" {
+		envID = "riyadh-observation-v1"
+	}
+
+	worldMode := WorldModeSynthetic
+	var initBundle *WorldContextBundle
+	var worldReq *WorldContextRequest
+	if c.world != nil {
+		b, _, req := c.world.ResolveForPayload(ctx, envID, workerPayload)
+		if b != nil {
+			initBundle = b
+			worldMode = b.Mode
+			worldReq = req
+			workerPayload["worldContextBundle"] = b
+		} else if req != nil {
+			worldMode = normalizeWorldMode(req.Mode)
+			worldReq = req
+		}
+	}
+
+	status, raw, err := c.worker.DoJSON(ctx, "POST", "/api/salvo/sessions", workerPayload)
 	if err != nil {
 		return LiveSessionSnapshot{}, err
 	}
@@ -112,19 +184,35 @@ func (c *SessionCoordinator) Start(ctx context.Context, payload map[string]any, 
 		speed = sp
 	}
 
-	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	authCtx := context.WithoutCancel(ctx)
+	runCtx, cancel := context.WithCancel(authCtx)
 	sess := &liveSession{
-		id:        initDoc.SessionID,
-		status:    "running",
-		tick:      initDoc.Tick,
-		virtualS:  initDoc.VirtualS,
-		durationS: initDoc.DurationS,
-		timeScale: speed,
-		policy:    initDoc.Policy,
-		lastObs:   initDoc.Observation,
-		cancel:    cancel,
-		subs:      make(map[chan LiveSessionSnapshot]struct{}),
-		wake:      make(chan struct{}, 1),
+		id:             initDoc.SessionID,
+		status:         "running",
+		tick:           initDoc.Tick,
+		virtualS:       initDoc.VirtualS,
+		durationS:      initDoc.DurationS,
+		timeScale:      speed,
+		policy:         initDoc.Policy,
+		worldMode:      worldMode,
+		worldReq:       worldReq,
+		lastObs:        initDoc.Observation,
+		cancel:         cancel,
+		subs:           make(map[chan LiveSessionSnapshot]struct{}),
+		wake:           make(chan struct{}, 1),
+		worldPollEvery: 2 * time.Second,
+	}
+	if initBundle != nil {
+		sess.lastWorldHash = initBundle.ContextSha256
+		sess.worldLedger = append(sess.worldLedger, WorldLedgerEntry{
+			Seq:           1,
+			Tick:          initDoc.Tick,
+			VirtualTimeS:  initDoc.VirtualS,
+			At:            time.Now().UTC().Format(time.RFC3339),
+			ContextSha256: initBundle.ContextSha256,
+			Bundle:        *initBundle,
+		})
+		sess.worldStatus = statusFromBundle(*initBundle, 1, 1)
 	}
 	if pausedStart {
 		sess.status = "paused"
@@ -135,6 +223,9 @@ func (c *SessionCoordinator) Start(ctx context.Context, payload map[string]any, 
 	c.mu.Unlock()
 
 	go c.clockLoop(runCtx, sess)
+	if worldMode == WorldModeLiveLVC && c.world != nil && worldReq != nil {
+		go c.worldPollLoop(runCtx, authCtx, sess)
+	}
 	return sess.snapshot(), nil
 }
 
@@ -142,6 +233,11 @@ func (s *liveSession) snapshot() LiveSessionSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	recent := append([]SessionCommand(nil), s.recentCmds...)
+	var ws *WorldContextStatus
+	if s.worldStatus != nil {
+		cp := *s.worldStatus
+		ws = &cp
+	}
 	return LiveSessionSnapshot{
 		SessionID:   s.id,
 		Status:      s.status,
@@ -152,6 +248,8 @@ func (s *liveSession) snapshot() LiveSessionSnapshot {
 		Policy:      s.policy,
 		HoldFire:    s.holdFire,
 		ViewScope:   "EXERCISE_OBSERVATION",
+		WorldMode:   s.worldMode,
+		WorldStatus: ws,
 		Observation: s.lastObs,
 		Commands:    recent,
 		RunID:       s.finalRunID,
@@ -170,6 +268,123 @@ func (s *liveSession) broadcast() {
 	}
 }
 
+func (c *SessionCoordinator) persistLedgerOnce(ctx context.Context, sess *liveSession) {
+	sess.mu.Lock()
+	if sess.ledgerSaved || len(sess.worldLedger) == 0 {
+		sess.mu.Unlock()
+		return
+	}
+	sess.ledgerSaved = true
+	ledger := append([]WorldLedgerEntry(nil), sess.worldLedger...)
+	sess.mu.Unlock()
+	if c.store != nil {
+		if key := c.store.PersistWorldLedger(ctx, sess.id, ledger); key != "" {
+			sess.mu.Lock()
+			sess.ledgerBlobKey = key
+			sess.mu.Unlock()
+		}
+	}
+}
+
+func (c *SessionCoordinator) WorldLedger(sessionID string) (string, string, []WorldLedgerEntry, bool) {
+	s, ok := c.get(sessionID)
+	if !ok {
+		return "", "", nil, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := append([]WorldLedgerEntry(nil), s.worldLedger...)
+	return s.worldMode, s.ledgerBlobKey, out, true
+}
+
+// worldPollLoop periodically reads newly admitted PUBLIC_EVIDENCE records
+// during live_lvc_stream sessions, enqueuing SYNC_WORLD_CONTEXT deltas into the
+// Python SalvoStepSession and appending every frame to an immutable ledger.
+func (c *SessionCoordinator) worldPollLoop(runCtx, authCtx context.Context, sess *liveSession) {
+	interval := sess.worldPollEvery
+	if interval < 250*time.Millisecond {
+		interval = 2 * time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-runCtx.Done():
+			return
+		case <-ticker.C:
+			sess.mu.Lock()
+			st := sess.status
+			req := sess.worldReq
+			sess.mu.Unlock()
+			if st == "completed" || st == "stopped" || req == nil {
+				return
+			}
+			if st == "paused" {
+				continue
+			}
+
+			pollCtx, cancel := context.WithTimeout(runCtx, 1500*time.Millisecond)
+			workCtx := pollCtx
+			if _, _, ok := access.From(authCtx); ok {
+				fresh, err := access.RefreshWithContext(authCtx, pollCtx)
+				if err != nil {
+					cancel()
+					c.logger.Warn("live LVC world poll stopped: caller auth refresh failed", "sessionId", sess.id, "error", err)
+					return
+				}
+				workCtx = fresh
+			}
+			bundle, err := c.world.Assemble(workCtx, *req)
+			cancel()
+			if err != nil {
+				continue
+			}
+
+			c.applyWorldDelta(sess, bundle)
+		}
+	}
+}
+
+func (c *SessionCoordinator) applyWorldDelta(sess *liveSession, bundle WorldContextBundle) {
+	sess.mu.Lock()
+	changed := bundle.ContextSha256 != "" && bundle.ContextSha256 != sess.lastWorldHash
+	updates := 0
+	if sess.worldStatus != nil {
+		updates = sess.worldStatus.UpdateCount
+	}
+	if changed {
+		updates++
+		sess.lastWorldHash = bundle.ContextSha256
+		sess.worldLedger = append(sess.worldLedger, WorldLedgerEntry{
+			Seq:           len(sess.worldLedger) + 1,
+			Tick:          sess.tick,
+			VirtualTimeS:  sess.virtualS,
+			At:            time.Now().UTC().Format(time.RFC3339),
+			ContextSha256: bundle.ContextSha256,
+			Bundle:        bundle,
+		})
+		raw, err := json.Marshal(bundle)
+		if err == nil {
+			var bundleMap map[string]any
+			if json.Unmarshal(raw, &bundleMap) == nil {
+				sess.pendingCmds = append(sess.pendingCmds, SessionCommand{
+					ID:      randomID("wcmd_"),
+					Kind:    "SYNC_WORLD_CONTEXT",
+					Payload: map[string]any{"worldContextBundle": bundleMap},
+					ActorID: "system:world-context-lvc",
+					At:      time.Now().UTC().Format(time.RFC3339),
+				})
+			}
+		}
+	}
+	sess.worldStatus = statusFromBundle(bundle, updates, len(sess.worldLedger))
+	sess.mu.Unlock()
+	if changed {
+		sess.broadcast()
+	}
+}
+
 func (c *SessionCoordinator) clockLoop(ctx context.Context, sess *liveSession) {
 	for {
 		sess.mu.Lock()
@@ -178,11 +393,13 @@ func (c *SessionCoordinator) clockLoop(ctx context.Context, sess *liveSession) {
 		sess.mu.Unlock()
 
 		if st == "completed" || st == "stopped" {
+			c.persistLedgerOnce(ctx, sess)
 			return
 		}
 		if st == "paused" {
 			select {
 			case <-ctx.Done():
+				c.persistLedgerOnce(context.Background(), sess)
 				return
 			case <-sess.wake:
 				continue
@@ -198,12 +415,14 @@ func (c *SessionCoordinator) clockLoop(ctx context.Context, sess *liveSession) {
 		}
 		select {
 		case <-ctx.Done():
+			c.persistLedgerOnce(context.Background(), sess)
 			return
 		case <-time.After(interval):
 			if _, err := c.Step(ctx, sess.id, 1); err != nil {
 				sess.mu.Lock()
 				sess.status = "stopped"
 				sess.mu.Unlock()
+				c.persistLedgerOnce(ctx, sess)
 				sess.broadcast()
 				return
 			}
@@ -272,6 +491,9 @@ func (c *SessionCoordinator) Step(ctx context.Context, sessionID string, ticks i
 	}
 	sess.mu.Unlock()
 
+	if resp.Completed {
+		c.persistLedgerOnce(ctx, sess)
+	}
 	sess.broadcast()
 	return sess.snapshot(), nil
 }
@@ -334,6 +556,7 @@ func (c *SessionCoordinator) Control(ctx context.Context, sessionID, action stri
 	default:
 	}
 	if action == "stop" {
+		c.persistLedgerOnce(ctx, sess)
 		_, _, _ = c.worker.DoJSON(ctx, "POST", fmt.Sprintf("/api/salvo/sessions/%s/stop", sessionID), nil)
 	}
 	sess.broadcast()

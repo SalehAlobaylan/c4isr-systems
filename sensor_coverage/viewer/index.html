@@ -104,7 +104,13 @@
     }
     .collapse-btn:hover { color: #fff; border-color: var(--cyan); }
 
-    #header { top: 12px; left: 12px; width: 410px; max-width: calc(100vw - 24px); z-index: 12; }
+    #left-rail {
+      position: fixed; top: 12px; left: 12px; bottom: 88px;
+      display: flex; flex-direction: column; align-items: flex-start; gap: 8px;
+      z-index: 12; pointer-events: none; max-width: calc(100vw - 24px);
+    }
+    #left-rail > .panel { position: static; pointer-events: auto; }
+    #header { width: 410px; max-width: 100%; flex-shrink: 0; }
     .top-bar { display: flex; flex-wrap: nowrap; align-items: center; gap: 5px; min-width: 0; flex: 1; }
     .nav-btn {
       display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; flex-shrink: 0;
@@ -130,8 +136,7 @@
     .badge.bad { background: rgba(248, 113, 113, 0.15); border-color: rgba(248, 113, 113, 0.45); color: var(--red); }
 
     #left-controls {
-      top: 136px; left: 12px; width: 328px; max-height: calc(100vh - 212px);
-      overflow-y: auto; z-index: 12;
+      width: 328px; flex: 0 1 auto; min-height: 0; overflow-y: auto;
     }
     .btn-row { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
     button.chip {
@@ -331,6 +336,8 @@
     </div>
   </div>
 
+  <!-- Left Rail: Header + Controls stacked cleanly without overlap -->
+  <div id="left-rail">
   <!-- Top-Left Header -->
   <div id="header" class="panel hud-panel">
     <div class="panel-head">
@@ -447,6 +454,7 @@
         <label class="layer-toggle"><input type="checkbox" id="tog-candidates" /> Optimizer Sites</label>
       </div>
     </div>
+  </div>
   </div>
 
   <!-- Click-to-Inspect Card with Live SVG LOS Cross-Section -->

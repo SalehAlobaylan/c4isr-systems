@@ -20,6 +20,18 @@ func simPlatformPermission(method string, parts []string) string {
 		if (method == http.MethodGet || method == http.MethodPost) && len(parts) == 2 {
 			return "operational.read"
 		}
+	case "world-context":
+		if len(parts) == 3 {
+			if parts[2] == "preview" && method == http.MethodPost {
+				return "operational.read"
+			}
+			if parts[2] == "snapshots" && (method == http.MethodGet || method == http.MethodPost) {
+				return "operational.read"
+			}
+		}
+		if len(parts) == 4 && parts[2] == "snapshots" && method == http.MethodGet {
+			return "operational.read"
+		}
 	case "runs":
 		if method == http.MethodGet && (len(parts) == 2 || len(parts) == 3 || (len(parts) == 4 && (parts[3] == "events" || parts[3] == "replay" || parts[3] == "replay.json"))) {
 			return "operational.read"
@@ -76,7 +88,7 @@ func simPlatformPermission(method string, parts []string) string {
 			return "operational.read"
 		}
 		if len(parts) == 4 {
-			if method == http.MethodGet && parts[3] == "events" {
+			if method == http.MethodGet && (parts[3] == "events" || parts[3] == "world-ledger") {
 				return "operational.read"
 			}
 			if method == http.MethodPost && (parts[3] == "commands" || parts[3] == "control" || parts[3] == "step" || parts[3] == "stop") {

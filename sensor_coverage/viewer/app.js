@@ -1468,6 +1468,68 @@ async function main() {
       });
     });
 
+    // Public Evidence Hazards (NASA FIRMS 3D smoke plumes + EONET/USGS surface zones)
+    (replay.worldContext?.hazards || []).forEach((hz) => {
+      if (!hz.centerEnu) return;
+      const pos = enuToThree(hz.centerEnu);
+      const r = Math.max(80, Number(hz.radiusM || 450));
+      const isSmoke = hz.kind === 'thermal_smoke_plume';
+      if (isSmoke) {
+        const topAgl = Math.max(200, Number(hz.plumeTopAglM || 650));
+        const plume = new THREE.Mesh(
+          new THREE.CylinderGeometry(r * 1.15, r * 0.82, topAgl, 28, 1, false),
+          new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.2, depthWrite: false, side: THREE.DoubleSide })
+        );
+        plume.position.set(pos.x, pos.y + topAgl * 0.5, pos.z);
+        plume.userData.inspect = {
+          title: `FIRMS Smoke Plume: ${hz.title}`,
+          items: [
+            ['Optical Extinction β', `${hz.extinctionBetaKmInv} km⁻¹ (EO/IR only; RF unaffected)`],
+            ['Plume Top', `${topAgl} m AGL · radius ${Math.round(r)} m`],
+            ['Origin', `${hz.epistemicOrigin || 'observed'} (${hz.sourceId || 'NASA FIRMS'})`],
+            ['Coordinates', `${Number(hz.lat).toFixed(5)}°, ${Number(hz.lon).toFixed(5)}°`],
+          ],
+        };
+        layerGroups.jammers.add(plume);
+        staticPickables.push(plume);
+        const baseGlow = new THREE.Mesh(
+          new THREE.CircleGeometry(r * 0.45, 24),
+          new THREE.MeshBasicMaterial({ color: 0xff5722, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false })
+        );
+        baseGlow.rotation.x = -Math.PI / 2;
+        baseGlow.position.set(pos.x, pos.y + 6, pos.z);
+        layerGroups.jammers.add(baseGlow);
+        const lbl = createLabelSprite(`🔥 ${hz.title}`, '#fb923c', 360);
+        lbl.position.set(pos.x, pos.y + topAgl + 60, pos.z);
+        layerGroups.labels.add(lbl);
+      } else {
+        const col = hz.kind === 'flood_closure' ? 0x0ea5e9 : 0xe11d48;
+        const disc = new THREE.Mesh(
+          new THREE.CircleGeometry(r, 36),
+          new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false })
+        );
+        disc.rotation.x = -Math.PI / 2;
+        disc.position.set(pos.x, pos.y + 6, pos.z);
+        disc.userData.inspect = {
+          title: `Public Hazard: ${hz.title}`,
+          items: [
+            ['Kind', String(hz.kind || 'hazard').replaceAll('_', ' ')],
+            ['Radius', `${Math.round(r)} m · Road passable: ${hz.roadPassable ? 'yes' : 'CLOSED'}`],
+            ['Origin', `${hz.epistemicOrigin || 'observed'} (${hz.sourceId || 'public'})`],
+          ],
+        };
+        layerGroups.jammers.add(disc);
+        staticPickables.push(disc);
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(Math.max(10, r - 18), r, 48),
+          new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.65, side: THREE.DoubleSide })
+        );
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.set(pos.x, pos.y + 9, pos.z);
+        layerGroups.jammers.add(ring);
+      }
+    });
+
     const cands = replay.optimizer?.candidates || [];
     cands.forEach((c, idx) => {
       const h = 16 + c.gain * 90;
@@ -1529,6 +1591,8 @@ async function main() {
       const tPct = (causes.terrainBlockedKm2 / tot) * 100;
       const jKm2 = causes.jammedKm2 || 0;
       const jPct = (jKm2 / tot) * 100;
+      const sKm2 = causes.smokeObscuredKm2 || 0;
+      const sPct = (sKm2 / tot) * 100;
       const rPct = (causes.outOfRangeOrSectorKm2 / tot) * 100;
       causeBox.innerHTML = causes.totalBlindKm2 <= 0.001
         ? `<div class="good" style="font-size:11px;">0.00 km² blind area @ ${causes.aglM}m AGL — full coverage achieved.</div>`
@@ -1538,12 +1602,14 @@ async function main() {
             <span style="width:${bPct}%;background:#fbbf24;" title="Buildings"></span>
             <span style="width:${tPct}%;background:#f87171;" title="Terrain"></span>
             ${jKm2 > 0.001 ? `<span style="width:${jPct}%;background:#f97316;" title="EW Jammed"></span>` : ''}
+            ${sKm2 > 0.001 ? `<span style="width:${sPct}%;background:#fb923c;" title="FIRMS Smoke Obscured"></span>` : ''}
             <span style="width:${rPct}%;background:#94a3b8;" title="Range / Sector"></span>
           </div>
           <div class="cause-legend">
             <span><span class="dot" style="display:inline-block;background:#fbbf24;margin-right:3px;"></span>Buildings ${causes.buildingBlockedKm2.toFixed(2)} km²</span>
             <span><span class="dot" style="display:inline-block;background:#f87171;margin-right:3px;"></span>Terrain ${causes.terrainBlockedKm2.toFixed(2)} km²</span>
             ${jKm2 > 0.001 ? `<span><span class="dot" style="display:inline-block;background:#f97316;margin-right:3px;"></span>EW Jammed ${jKm2.toFixed(2)} km²</span>` : ''}
+            ${sKm2 > 0.001 ? `<span><span class="dot" style="display:inline-block;background:#fb923c;margin-right:3px;"></span>Smoke ${sKm2.toFixed(2)} km²</span>` : ''}
             <span><span class="dot" style="display:inline-block;background:#94a3b8;margin-right:3px;"></span>Range ${causes.outOfRangeOrSectorKm2.toFixed(2)} km²</span>
           </div>`;
     } else {
@@ -1642,6 +1708,8 @@ async function main() {
             rcsM2: replay.threat?.rcsM2 ?? 0.1,
             visibilityKm: replay.weather?.visibilityKm ?? 10.0,
             surfaceWindMps: replay.weather?.surfaceWindMps ?? 0.0,
+            jammers: replay.jammers || [],
+            hazards: replay.worldContext?.hazards || [],
             sensors: sensors.map((s) => ({
               id: s.id,
               label: s.label,
@@ -1692,6 +1760,8 @@ async function main() {
           rcsM2: replay.threat?.rcsM2 ?? 0.1,
           visibilityKm: replay.weather?.visibilityKm ?? 10.0,
           surfaceWindMps: replay.weather?.surfaceWindMps ?? 0.0,
+          jammers: replay.jammers || [],
+          hazards: replay.worldContext?.hazards || [],
         }),
       });
       const text = await res.text();
@@ -1829,17 +1899,30 @@ async function main() {
     });
 
     document.getElementById('scenario-title').textContent = newReplay.scenario.title || 'Sensor Coverage Study';
+    const wcProv = newReplay.worldContext?.provenance || null;
+    const wcCls = (b) => (b === 'OBSERVED' ? 'good' : b === 'SYNTHETIC' ? 'warn' : '');
+    const wcBadges = wcProv
+      ? `<span class="badge ${wcProv.mode === 'synthetic_baseline' ? 'warn' : 'good'}">WORLD: ${wcProv.mode.replaceAll('_', ' ')}</span>` +
+        (wcProv.badges || [])
+          .filter((b) => b.badge && b.badge !== 'NONE')
+          .map((b) => `<span class="badge ${wcCls(b.badge)}" title="${b.origin || ''}">${b.layer.toUpperCase()}: ${b.badge}</span>`)
+          .join('')
+      : '';
     document.getElementById('env-badges').innerHTML =
       `<span class="badge">${newReplay.environment.buildingCount} buildings</span>` +
       `<span class="badge">${g.nx}×${g.ny} (${g.cellM}m)</span>` +
       `<span class="badge warn">${newReplay.derivation}</span>` +
-      `<span class="badge good">${newReplay.engineVersion}</span>`;
+      `<span class="badge good">${newReplay.engineVersion}</span>` +
+      wcBadges;
     statusEl.textContent = `Manifest ${newReplay.environment.manifestSha256.slice(0, 12)}… · Computed in ${newReplay.elapsedS}s`;
 
+    const metarStr = wcProv?.weatherStations?.length ? ` · METAR: ${wcProv.weatherStations.join(', ')}` : '';
+    const smokeN = wcProv?.smokePlumeCount || 0;
     document.getElementById('model-info').innerHTML = `
       <div>Target: <strong style="color:#fff;">${newReplay.threat.label}</strong> (RCS ${newReplay.threat.rcsM2} m²)</div>
       <div>Visibility: <strong style="color:#fff;">${newReplay.weather.visibilityKm} km</strong> · Wind: <strong style="color:#fff;">${newReplay.weather.surfaceWindMps} m/s</strong></div>
-      <div style="font-size:10px;margin-top:2px;">Wind source: ${newReplay.weather.windSource}</div>
+      <div style="font-size:10px;margin-top:2px;">Wind source: ${newReplay.weather.windSource}${metarStr}</div>
+      ${smokeN > 0 ? `<div style="font-size:10px;margin-top:2px;color:#fb923c;">Active FIRMS Smoke Plumes: <strong>${smokeN}</strong> (Beer-Lambert EO/IR extinction; RF unaffected)</div>` : ''}
       <div style="font-size:10px;margin-top:2px;">Obstruction raster: ${newReplay.obstructionGrid.cellM} m (${newReplay.obstructionGrid.buildingCells.toLocaleString()} roof cells) · 4/3-earth refraction</div>
     `;
 
@@ -2074,6 +2157,7 @@ async function main() {
           surfaceWindMps: replay.weather?.surfaceWindMps ?? 0.0,
           assetEnu: asset ? [asset.enu[0], asset.enu[1]] : undefined,
           jammers: replay.jammers || [],
+          hazards: replay.worldContext?.hazards || [],
           sensors: sensors.map((s) => ({
             id: s.id,
             label: s.label,

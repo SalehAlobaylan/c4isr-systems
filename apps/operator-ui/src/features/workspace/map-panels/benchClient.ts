@@ -1,5 +1,6 @@
 import type { Feature, FeatureCollection } from 'geojson'
 import { simPlatformJson, startUnifiedLocalSimHub } from './simPlatformGateway'
+import type { WorldContextConfig } from './worldContextClient'
 
 export interface BenchEnvironment {
   id: string
@@ -64,6 +65,21 @@ export interface MonteCarloResult {
   buildingHits: { mean: number; p90: number; p95: number; max: number }
   populationExposed: { mean: number; p95: number }
   hazardousPerTrialMean: number
+  windSigmaUsedMps?: number
+  airspaceDeconfliction?: {
+    safe: boolean
+    warningLevel: string
+    closestCallsign?: string | null
+    closestKind?: string | null
+    inReceptionGap?: boolean
+  }
+  compoundRoadHazards?: {
+    blockedRoadKm: number
+    hazardBlockedRoadKm: number
+    emergencyDetourDelayS: number
+    compoundDetourDelayS: number
+    activeHazardTitles?: string[]
+  }
   surrogatePreview?: {
     derivation: string
     driftDistanceM: number
@@ -117,12 +133,13 @@ export const runMonteCarloApi = (payload: {
   trials: number
   windSigmaMps: number
   windAddEnuMps: [number, number, number]
+  worldContext?: WorldContextConfig
 }) =>
   benchJson<MonteCarloResult>('/monte-carlo', {
     method: 'POST',
     body: JSON.stringify(payload),
   })
-export const runBenchmarkApi = (payload: { biomes?: string[]; seeds?: number[] }) =>
+export const runBenchmarkApi = (payload: { biomes?: string[]; seeds?: number[]; worldContext?: WorldContextConfig }) =>
   benchJson<BenchmarkReport>('/benchmark', {
     method: 'POST',
     body: JSON.stringify(payload),

@@ -10,6 +10,8 @@ from rasterio.features import shapes as raster_shapes
 from rasterio.transform import Affine
 from shapely.geometry import shape
 
+from sim_core.obscuration import azimuth_smoke_range_scale, ray_smoke_transmittance
+
 from .contracts import (
     AssetSpec,
     JammerSpec,
@@ -92,8 +94,9 @@ def blind_cause_breakdown(
     agl_m: float,
     include_buildings: bool,
     jammers: list[JammerSpec] | None = None,
+    smoke_plumes: list[Any] | None = None,
 ) -> dict[str, Any]:
-    """Decompose blind area at ``agl_m`` into building-blocked, terrain-blocked, jammed, and range/sector-limited."""
+    """Decompose blind area at ``agl_m`` into building-blocked, terrain-blocked, jammed, smoke-obscured, and range/sector-limited."""
     valid = grid.valid
     blind = (coverage_counts(floors_with_buildings, agl_m) == 0) & valid
     total_blind_km2 = float(np.sum(blind)) * grid.cell_area_km2
@@ -104,24 +107,35 @@ def blind_cause_breakdown(
             "buildingBlockedKm2": 0.0,
             "terrainBlockedKm2": 0.0,
             "jammedKm2": 0.0,
+            "smokeObscuredKm2": 0.0,
             "outOfRangeOrSectorKm2": round(total_blind_km2, 3),
         }
 
     in_envelope = np.zeros(grid.count, dtype=bool)
     in_unjammed_envelope = np.zeros(grid.count, dtype=bool)
+    in_unsmoked_envelope = np.zeros(grid.count, dtype=bool)
     bare_floors_list = []
     for s in sensors:
         rng = effective_range_m(s, threat, weather)
+        _, s_up = sensor_site_up(obs, s)
         dx = grid.east - s.east
         dy = grid.north - s.north
         dist = np.hypot(dx, dy)
         az = np.mod(np.arctan2(dx, dy), 2.0 * math.pi)
         sec_ok = sector_mask(az, s) & (agl_m >= s.clutter_floor_agl_m)
         in_unjammed_envelope |= (dist <= rng) & sec_ok
-        eff_rng = rng * jammer_range_scale(s, az, jammers) if (jammers and s.type == "radar") else rng
+        eff_jam_rng = rng * jammer_range_scale(s, az, jammers) if (jammers and s.type == "radar") else rng
+        in_unsmoked_envelope |= (dist <= eff_jam_rng) & sec_ok
+        eff_rng = (
+            eff_jam_rng * azimuth_smoke_range_scale(s.east, s.north, s_up, az, eff_jam_rng, smoke_plumes)
+            if (smoke_plumes and s.type == "eo_ir")
+            else eff_jam_rng
+        )
         in_envelope |= (dist <= eff_rng) & sec_ok
         if include_buildings and s.requires_los and s.buildings_block:
-            bare_floors_list.append(floor_agl_map(obs, grid, s, rng, include_buildings=False, jammers=jammers))
+            bare_floors_list.append(
+                floor_agl_map(obs, grid, s, rng, include_buildings=False, jammers=jammers, smoke_plumes=smoke_plumes)
+            )
         else:
             bare_floors_list.append(None)
 
@@ -134,7 +148,8 @@ def blind_cause_breakdown(
     else:
         building_blocked = np.zeros(grid.count, dtype=bool)
 
-    jammed = blind & in_unjammed_envelope & (~in_envelope) & (~building_blocked)
+    jammed = blind & in_unjammed_envelope & (~in_unsmoked_envelope) & (~building_blocked)
+    smoke_obscured = blind & in_unsmoked_envelope & (~in_envelope) & (~building_blocked) & (~jammed)
     out_of_env = blind & (~in_unjammed_envelope)
     terrain_blocked = blind & in_envelope & (~building_blocked)
 
@@ -144,6 +159,7 @@ def blind_cause_breakdown(
         "buildingBlockedKm2": round(float(np.sum(building_blocked)) * grid.cell_area_km2, 3),
         "terrainBlockedKm2": round(float(np.sum(terrain_blocked)) * grid.cell_area_km2, 3),
         "jammedKm2": round(float(np.sum(jammed)) * grid.cell_area_km2, 3),
+        "smokeObscuredKm2": round(float(np.sum(smoke_obscured)) * grid.cell_area_km2, 3),
         "outOfRangeOrSectorKm2": round(float(np.sum(out_of_env)) * grid.cell_area_km2, 3),
     }
 
@@ -159,6 +175,7 @@ def los_cross_section(
     weather: WeatherSpec,
     include_buildings: bool,
     jammers: list[JammerSpec] | None = None,
+    smoke_plumes: list[Any] | None = None,
     n_profile_samples: int = 72,
 ) -> dict[str, Any]:
     """Compute exact 8m obstruction-raster LOS & elevation profile from every sensor to a target point."""
@@ -174,7 +191,12 @@ def los_cross_section(
         horiz_m = math.hypot(dx, dy)
         az_rad = math.atan2(dx, dy) % (2.0 * math.pi)
         jam_scale = float(jammer_range_scale(s, np.array([az_rad]), jammers)[0]) if (jammers and s.type == "radar") else 1.0
-        rng = base_rng * jam_scale
+        smoke_scale = (
+            float(azimuth_smoke_range_scale(s.east, s.north, s_up, np.array([az_rad]), base_rng, smoke_plumes)[0])
+            if (smoke_plumes and s.type == "eo_ir")
+            else 1.0
+        )
+        rng = base_rng * jam_scale * smoke_scale
         in_sec = bool(sector_mask(az_rad, s))
 
         status = "clear"
@@ -196,8 +218,10 @@ def los_cross_section(
 
         if horiz_m > base_rng:
             status = "out_of_range"
-        elif horiz_m > rng:
+        elif horiz_m > base_rng * jam_scale:
             status = "ew_jammed"
+        elif horiz_m > rng:
+            status = "smoke_obscured"
         elif not in_sec:
             status = "out_of_sector"
         elif target_agl_m < s.clutter_floor_agl_m:

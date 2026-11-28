@@ -7,6 +7,7 @@ import {
   startUnifiedLocalSimHub,
   subscribeSimPlatformRun,
 } from './simPlatformGateway'
+import type { WorldContextConfig } from './worldContextClient'
 
 export type SimPlacementTool = null | 'radar' | 'launcher' | 'protected' | 'threat'
 export type SimRunMode = 'compare' | 'earliest' | 'safe_window'
@@ -89,6 +90,7 @@ export interface SimSetupDraft {
   }
   enableCivilianTraffic?: boolean
   sensorNetworkId?: string
+  worldContext?: WorldContextConfig
 }
 
 export interface SharedSensorNetwork {

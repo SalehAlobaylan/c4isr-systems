@@ -47,6 +47,10 @@ type RunRecord struct {
 	BatteryCount         int            `json:"batteryCount,omitempty"`
 	ScenarioSha256       string         `json:"scenarioSha256,omitempty"`
 	ManifestSha256       string         `json:"manifestSha256,omitempty"`
+	WorldContextMode     string         `json:"worldContextMode,omitempty"`
+	WorldContextSha256   string         `json:"worldContextSha256,omitempty"`
+	WorldContextSummary  any            `json:"worldContextSummary,omitempty"`
+	WorldContextBlobKey  string         `json:"worldContextBlobKey,omitempty"`
 	PersistedToS3        bool           `json:"persistedToS3"`
 	ReplayObsBlobKey     string         `json:"replayObsBlobKey,omitempty"`
 	ReplayObsBytes       int64          `json:"replayObsBytes,omitempty"`
@@ -56,7 +60,7 @@ type RunRecord struct {
 }
 
 // Store provides hybrid PostGIS + content-addressed S3 persistence with clean
-// in-memory fallback when migration 00062 or S3 is unavailable.
+// in-memory fallback when migrations 00062/00063 or S3 are unavailable.
 const maxCachedReplayBlobs = 24
 
 type Store struct {
@@ -64,14 +68,17 @@ type Store struct {
 	blobs  artifacts.Store
 	logger *slog.Logger
 
-	mu       sync.RWMutex
-	runs     map[string]RunRecord
-	obsMem   map[string][]byte
-	obsOrder []string
-	debMem   map[string][]byte
-	debOrder []string
-	dbOnce   sync.Once
-	dbReady  bool
+	mu         sync.RWMutex
+	runs       map[string]RunRecord
+	worldSnaps map[string]WorldSnapshotRecord
+	obsMem     map[string][]byte
+	obsOrder   []string
+	debMem     map[string][]byte
+	debOrder   []string
+	dbOnce     sync.Once
+	dbReady    bool
+	worldOnce  sync.Once
+	worldReady bool
 }
 
 func NewStore(pool *pgxpool.Pool, blobs artifacts.Store, logger *slog.Logger) *Store {
@@ -79,12 +86,13 @@ func NewStore(pool *pgxpool.Pool, blobs artifacts.Store, logger *slog.Logger) *S
 		logger = slog.Default()
 	}
 	return &Store{
-		pool:   pool,
-		blobs:  blobs,
-		logger: logger,
-		runs:   make(map[string]RunRecord),
-		obsMem: make(map[string][]byte),
-		debMem: make(map[string][]byte),
+		pool:       pool,
+		blobs:      blobs,
+		logger:     logger,
+		runs:       make(map[string]RunRecord),
+		worldSnaps: make(map[string]WorldSnapshotRecord),
+		obsMem:     make(map[string][]byte),
+		debMem:     make(map[string][]byte),
 	}
 }
 
@@ -102,6 +110,20 @@ func (s *Store) hasDB(ctx context.Context) bool {
 	return s.dbReady
 }
 
+func (s *Store) hasWorldDB(ctx context.Context) bool {
+	if !s.hasDB(ctx) {
+		return false
+	}
+	s.worldOnce.Do(func() {
+		checkCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		var reg *string
+		err := s.pool.QueryRow(checkCtx, `SELECT to_regclass('public.simulation_world_snapshots')::text`).Scan(&reg)
+		s.worldReady = err == nil && reg != nil && *reg != ""
+	})
+	return s.worldReady
+}
+
 func (s *Store) SaveRun(ctx context.Context, rec RunRecord) {
 	s.mu.Lock()
 	s.runs[rec.JobID] = rec
@@ -114,19 +136,23 @@ func (s *Store) SaveRun(ctx context.Context, rec RunRecord) {
 		return
 	}
 	summaryObj := map[string]any{
-		"summary":          rec.Summary,
-		"comparison":       rec.Comparison,
-		"policies":         rec.Policies,
-		"elapsedS":         rec.ElapsedS,
-		"environmentTitle": rec.EnvironmentTitle,
-		"mode":             rec.Mode,
-		"hasGlb":           rec.HasGlb,
-		"hasImagery":       rec.HasImagery,
-		"sensorCount":      rec.SensorCount,
-		"mapLayerAglM":     rec.MapLayerAglM,
-		"threatCount":      rec.ThreatCount,
-		"batteryCount":     rec.BatteryCount,
-		"viewerUrl":        rec.ViewerURL,
+		"summary":             rec.Summary,
+		"comparison":          rec.Comparison,
+		"policies":            rec.Policies,
+		"elapsedS":            rec.ElapsedS,
+		"environmentTitle":    rec.EnvironmentTitle,
+		"mode":                rec.Mode,
+		"hasGlb":              rec.HasGlb,
+		"hasImagery":          rec.HasImagery,
+		"sensorCount":         rec.SensorCount,
+		"mapLayerAglM":        rec.MapLayerAglM,
+		"threatCount":         rec.ThreatCount,
+		"batteryCount":        rec.BatteryCount,
+		"viewerUrl":           rec.ViewerURL,
+		"worldContextMode":    rec.WorldContextMode,
+		"worldContextSha256":  rec.WorldContextSha256,
+		"worldContextSummary": rec.WorldContextSummary,
+		"worldContextBlobKey": rec.WorldContextBlobKey,
 	}
 	summaryBytes, _ := json.Marshal(summaryObj)
 	var overlayBytes []byte
@@ -169,6 +195,24 @@ func (s *Store) SaveRun(ctx context.Context, rec RunRecord) {
 	)
 	if err != nil {
 		s.logger.Warn("persist simulation run metadata failed", "jobId", rec.JobID, "error", err)
+		return
+	}
+	if s.hasWorldDB(ctx) && (rec.WorldContextMode != "" || rec.WorldContextSha256 != "") {
+		wcSumBytes := []byte("{}")
+		if rec.WorldContextSummary != nil {
+			if raw, mErr := json.Marshal(rec.WorldContextSummary); mErr == nil {
+				wcSumBytes = raw
+			}
+		}
+		_, _ = platformdb.Scoped(s.pool).Exec(ctx, `
+			UPDATE simulation_platform_runs
+			SET world_context_mode = $2,
+			    world_context_sha256 = $3,
+			    world_context_summary = $4,
+			    world_context_blob_key = $5
+			WHERE id = $1`,
+			rec.JobID, nonEmpty(rec.WorldContextMode, WorldModeSynthetic), rec.WorldContextSha256, wcSumBytes, rec.WorldContextBlobKey,
+		)
 	}
 }
 
@@ -300,6 +344,18 @@ func hydrateRunRecord(out *RunRecord, createdAt time.Time, completedAt *time.Tim
 		if f, ok := meta["elapsedS"].(float64); ok {
 			out.ElapsedS = f
 		}
+		if s, ok := meta["worldContextMode"].(string); ok {
+			out.WorldContextMode = s
+		}
+		if s, ok := meta["worldContextSha256"].(string); ok {
+			out.WorldContextSha256 = s
+		}
+		if meta["worldContextSummary"] != nil {
+			out.WorldContextSummary = meta["worldContextSummary"]
+		}
+		if s, ok := meta["worldContextBlobKey"].(string); ok {
+			out.WorldContextBlobKey = s
+		}
 		if rawPols, ok := meta["policies"].([]any); ok {
 			for _, p := range rawPols {
 				if ps, ok := p.(string); ok {
@@ -390,6 +446,242 @@ func (s *Store) GetReplayBlob(ctx context.Context, rec RunRecord, view string) (
 		return nil, false
 	}
 	return raw, true
+}
+
+// PersistWorldBundleBlob writes an immutable content-addressed WorldContextBundle to S3 when configured.
+func (s *Store) PersistWorldBundleBlob(ctx context.Context, b WorldContextBundle) string {
+	if s.blobs == nil {
+		return ""
+	}
+	raw, err := json.Marshal(b)
+	if err != nil || len(raw) == 0 || len(raw) > artifacts.MaxBytes {
+		return ""
+	}
+	key := fmt.Sprintf("sim-world-context/%s", artifacts.Hash(raw))
+	if err := s.blobs.Put(ctx, key, raw, "application/json"); err != nil {
+		return ""
+	}
+	return key
+}
+
+// PersistWorldLedger stores the append-only live LVC ledger to S3 for deterministic debrief replay.
+func (s *Store) PersistWorldLedger(ctx context.Context, sessionID string, ledger []WorldLedgerEntry) string {
+	if s.blobs == nil || len(ledger) == 0 {
+		return ""
+	}
+	raw, err := json.Marshal(map[string]any{
+		"schema":    "emad.world-context-ledger.v1",
+		"sessionId": sessionID,
+		"entries":   ledger,
+	})
+	if err != nil || len(raw) == 0 || len(raw) > artifacts.MaxBytes {
+		return ""
+	}
+	key := fmt.Sprintf("sim-world-ledgers/%s/%s", sessionID, artifacts.Hash(raw))
+	if err := s.blobs.Put(ctx, key, raw, "application/json"); err != nil {
+		return ""
+	}
+	return key
+}
+
+// SaveWorldSnapshot pins a WorldContextBundle for reuse across multiple runs and benchmarks.
+func (s *Store) SaveWorldSnapshot(ctx context.Context, b WorldContextBundle, title, actorID string) WorldSnapshotRecord {
+	if b.ContextSha256 == "" {
+		b.ContextSha256 = hashWorldBundle(b)
+	}
+	snapID := b.SnapshotID
+	if snapID == "" {
+		snapID = randomID("wcsnap_")
+		b.SnapshotID = snapID
+	}
+	now := time.Now().UTC()
+	sum := SummarizeWorldBundle(b)
+	sum.SnapshotID = snapID
+	blobKey := s.PersistWorldBundleBlob(ctx, b)
+	if strings.TrimSpace(title) == "" {
+		title = fmt.Sprintf("%s (%s)", b.EnvironmentID, b.Mode)
+	}
+	bCopy := b
+	rec := WorldSnapshotRecord{
+		ID:            snapID,
+		EnvironmentID: b.EnvironmentID,
+		Title:         title,
+		Mode:          b.Mode,
+		TemporalLens:  b.TemporalLens,
+		WindowFrom:    b.WindowFrom,
+		WindowTo:      b.WindowTo,
+		AsOf:          b.AsOf,
+		ContentSha256: b.ContextSha256,
+		Summary:       sum,
+		BundleBlobKey: blobKey,
+		CreatedBy:     actorID,
+		CreatedAt:     now.Format(time.RFC3339),
+		Bundle:        &bCopy,
+	}
+
+	s.mu.Lock()
+	s.worldSnaps[snapID] = rec
+	s.mu.Unlock()
+
+	if s.hasWorldDB(ctx) {
+		if _, err := access.ResourceFrom(ctx); err == nil {
+			sumBytes, _ := json.Marshal(sum)
+			bundleBytes, _ := json.Marshal(b)
+			var wFrom, wTo, asOf *time.Time
+			if b.WindowFrom != nil {
+				if t, e := time.Parse(time.RFC3339, *b.WindowFrom); e == nil {
+					wFrom = &t
+				}
+			}
+			if b.WindowTo != nil {
+				if t, e := time.Parse(time.RFC3339, *b.WindowTo); e == nil {
+					wTo = &t
+				}
+			}
+			if b.AsOf != nil {
+				if t, e := time.Parse(time.RFC3339, *b.AsOf); e == nil {
+					asOf = &t
+				}
+			}
+			_, err := platformdb.Scoped(s.pool).Exec(ctx, `
+				INSERT INTO simulation_world_snapshots (
+					id, environment_id, title, mode, temporal_lens, window_from, window_to, as_of,
+					content_sha256, summary, bundle_blob_key, bundle_inline, created_by
+				) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+				ON CONFLICT (id, scope_id) DO UPDATE SET
+					title = EXCLUDED.title,
+					summary = EXCLUDED.summary,
+					bundle_blob_key = EXCLUDED.bundle_blob_key,
+					bundle_inline = EXCLUDED.bundle_inline`,
+				rec.ID, rec.EnvironmentID, rec.Title, rec.Mode, rec.TemporalLens, wFrom, wTo, asOf,
+				rec.ContentSha256, sumBytes, rec.BundleBlobKey, bundleBytes, actorID,
+			)
+			if err != nil {
+				s.logger.Warn("persist world context snapshot failed", "snapshotId", rec.ID, "error", err)
+			}
+		}
+	}
+	return rec
+}
+
+func (s *Store) GetWorldSnapshot(ctx context.Context, id string) (WorldSnapshotRecord, bool) {
+	s.mu.RLock()
+	rec, ok := s.worldSnaps[id]
+	s.mu.RUnlock()
+	if ok {
+		return rec, true
+	}
+	if !s.hasWorldDB(ctx) {
+		return WorldSnapshotRecord{}, false
+	}
+	if _, err := access.ResourceFrom(ctx); err != nil {
+		return WorldSnapshotRecord{}, false
+	}
+	var out WorldSnapshotRecord
+	var createdAt time.Time
+	var wFrom, wTo, asOf *time.Time
+	var sumRaw, bundleRaw []byte
+	err := platformdb.Scoped(s.pool).QueryRow(ctx, `
+		SELECT id, environment_id, title, mode, temporal_lens, window_from, window_to, as_of,
+		       content_sha256, summary, bundle_blob_key, bundle_inline, created_by, created_at
+		FROM simulation_world_snapshots WHERE id = $1`, id).Scan(
+		&out.ID, &out.EnvironmentID, &out.Title, &out.Mode, &out.TemporalLens, &wFrom, &wTo, &asOf,
+		&out.ContentSha256, &sumRaw, &out.BundleBlobKey, &bundleRaw, &out.CreatedBy, &createdAt,
+	)
+	if err != nil {
+		return WorldSnapshotRecord{}, false
+	}
+	out.CreatedAt = createdAt.UTC().Format(time.RFC3339)
+	if wFrom != nil {
+		v := wFrom.UTC().Format(time.RFC3339)
+		out.WindowFrom = &v
+	}
+	if wTo != nil {
+		v := wTo.UTC().Format(time.RFC3339)
+		out.WindowTo = &v
+	}
+	if asOf != nil {
+		v := asOf.UTC().Format(time.RFC3339)
+		out.AsOf = &v
+	}
+	_ = json.Unmarshal(sumRaw, &out.Summary)
+	if len(bundleRaw) > 0 {
+		var b WorldContextBundle
+		if json.Unmarshal(bundleRaw, &b) == nil {
+			out.Bundle = &b
+		}
+	}
+	return out, true
+}
+
+func (s *Store) ListWorldSnapshots(ctx context.Context, envID string) []WorldSnapshotRecord {
+	merged := make(map[string]WorldSnapshotRecord)
+	if s.hasWorldDB(ctx) {
+		if _, err := access.ResourceFrom(ctx); err == nil {
+			query := `
+				SELECT id, environment_id, title, mode, temporal_lens, window_from, window_to, as_of,
+				       content_sha256, summary, bundle_blob_key, created_by, created_at
+				FROM simulation_world_snapshots`
+			var args []any
+			if envID != "" {
+				query += ` WHERE environment_id = $1`
+				args = append(args, envID)
+			}
+			query += ` ORDER BY created_at DESC LIMIT 32`
+			rows, err := platformdb.Scoped(s.pool).Query(ctx, query, args...)
+			if err == nil {
+				defer rows.Close()
+				for rows.Next() {
+					var out WorldSnapshotRecord
+					var createdAt time.Time
+					var wFrom, wTo, asOf *time.Time
+					var sumRaw []byte
+					if scanErr := rows.Scan(
+						&out.ID, &out.EnvironmentID, &out.Title, &out.Mode, &out.TemporalLens, &wFrom, &wTo, &asOf,
+						&out.ContentSha256, &sumRaw, &out.BundleBlobKey, &out.CreatedBy, &createdAt,
+					); scanErr != nil {
+						continue
+					}
+					out.CreatedAt = createdAt.UTC().Format(time.RFC3339)
+					if wFrom != nil {
+						v := wFrom.UTC().Format(time.RFC3339)
+						out.WindowFrom = &v
+					}
+					if wTo != nil {
+						v := wTo.UTC().Format(time.RFC3339)
+						out.WindowTo = &v
+					}
+					if asOf != nil {
+						v := asOf.UTC().Format(time.RFC3339)
+						out.AsOf = &v
+					}
+					_ = json.Unmarshal(sumRaw, &out.Summary)
+					merged[out.ID] = out
+				}
+			}
+		}
+	}
+
+	s.mu.RLock()
+	for _, snap := range s.worldSnaps {
+		if envID != "" && snap.EnvironmentID != envID {
+			continue
+		}
+		sCopy := snap
+		sCopy.Bundle = nil
+		merged[sCopy.ID] = sCopy
+	}
+	s.mu.RUnlock()
+
+	out := make([]WorldSnapshotRecord, 0, len(merged))
+	for _, snap := range merged {
+		out = append(out, snap)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt > out[j].CreatedAt })
+	if len(out) > 32 {
+		out = out[:32]
+	}
+	return out
 }
 
 // SaveSensorNetwork persists a cross-simulation sensor-network handoff document to Postgres when available.

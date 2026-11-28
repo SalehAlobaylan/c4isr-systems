@@ -54,7 +54,9 @@
     .subhead { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--cyan); margin: 9px 0 5px; display: flex; align-items: center; justify-content: space-between; }
     .collapse-btn { background: rgba(255,255,255,0.06); color: var(--muted); border: 1px solid var(--border-soft); border-radius: 5px; width: 22px; height: 22px; font-size: 11px; cursor: pointer; }
 
-    #header { top: 12px; left: 12px; width: 420px; max-width: calc(100vw - 24px); z-index: 12; }
+    #left-rail { position: fixed; top: 12px; left: 12px; bottom: 92px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; z-index: 12; pointer-events: none; max-width: calc(100vw - 24px); }
+    #left-rail > .panel { position: static; pointer-events: auto; }
+    #header { width: 420px; max-width: 100%; flex-shrink: 0; }
     .top-bar { display: flex; flex-wrap: nowrap; align-items: center; gap: 5px; min-width: 0; flex: 1; }
     .nav-btn { display: inline-flex; align-items: center; white-space: nowrap; flex-shrink: 0; background: rgba(56,189,248,0.14); border: 1px solid var(--border); color: var(--cyan); text-decoration: none; border-radius: 6px; height: 24px; padding: 0 8px; font-size: 11px; font-weight: 600; }
     .run-switcher { background: rgba(255,255,255,0.07); color: var(--text); border: 1px solid var(--border); border-radius: 6px; height: 24px; padding: 0 6px; font-size: 11px; flex: 1 1 auto; min-width: 90px; max-width: 220px; }
@@ -63,7 +65,7 @@
     .badge.warn { background: rgba(251,191,36,0.14); border-color: rgba(251,191,36,0.4); color: var(--amber); }
     .badge.good { background: rgba(52,211,153,0.14); border-color: rgba(52,211,153,0.4); color: var(--green); }
 
-    #left-panel { top: 132px; left: 12px; width: 320px; max-height: calc(100vh - 220px); overflow-y: auto; z-index: 12; }
+    #left-panel { width: 320px; flex: 0 1 auto; min-height: 0; overflow-y: auto; }
     #right-panel { top: 12px; right: 12px; width: 374px; max-height: calc(100vh - 104px); overflow-y: auto; z-index: 12; }
 
     .btn-row { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
@@ -124,68 +126,74 @@
     </div>
   </div>
 
-  <!-- Top-Left Header -->
-  <div id="header" class="panel hud-panel">
-    <div class="panel-head">
-      <div class="top-bar">
-        <a id="back-to-map" class="nav-btn" href="http://127.0.0.1:5173/map">← 2D Map</a>
-        <select id="run-switcher" class="run-switcher" title="Switch recent salvo runs"></select>
-        <button id="btn-hud-hide" class="chip" style="height:24px;padding:0 6px;font-size:10px;">HUD</button>
+  <!-- Left Rail: Header + Policy/Magazines stacked cleanly without overlap -->
+  <div id="left-rail">
+    <div id="header" class="panel hud-panel">
+      <div class="panel-head">
+        <div class="top-bar">
+          <a id="back-to-map" class="nav-btn" href="http://127.0.0.1:5173/map">← 2D Map</a>
+          <select id="run-switcher" class="run-switcher" title="Switch recent salvo runs"></select>
+          <button id="btn-hud-hide" class="chip" style="height:24px;padding:0 6px;font-size:10px;">HUD</button>
+        </div>
+        <button class="collapse-btn" data-target="header">▾</button>
       </div>
-      <button class="collapse-btn" data-target="header">▾</button>
+      <div class="panel-body">
+        <h1 id="scenario-title">Loading Salvo Defense scenario…</h1>
+        <div id="env-badges" style="margin-top:4px;"></div>
+        <div class="btn-row" style="margin-top:6px;">
+          <button id="btn-view-operator" class="chip" type="button" style="flex:1;font-size:10.5px;" title="EXERCISE_OBSERVATION only — truth stripped on server">🛡 Operator COP</button>
+          <button id="btn-view-debrief" class="chip active" type="button" style="flex:1;font-size:10.5px;" title="Sealed EXERCISE_TRUTH & evaluation debrief">🔍 Evaluator Debrief</button>
+        </div>
+        <div id="view-scope-note" style="font-size:10px;color:var(--amber);margin-top:3px;display:none;"></div>
+        <div id="status-line" style="font-size:10.5px;color:#8ea6b8;margin-top:3px;">Preparing 3D theater…</div>
+      </div>
     </div>
-    <div class="panel-body">
-      <h1 id="scenario-title">Loading Salvo Defense scenario…</h1>
-      <div id="env-badges" style="margin-top:4px;"></div>
-      <div class="btn-row" style="margin-top:6px;">
-        <button id="btn-view-operator" class="chip" type="button" style="flex:1;font-size:10.5px;" title="EXERCISE_OBSERVATION only — truth stripped on server">🛡 Operator COP</button>
-        <button id="btn-view-debrief" class="chip active" type="button" style="flex:1;font-size:10.5px;" title="Sealed EXERCISE_TRUTH & evaluation debrief">🔍 Evaluator Debrief</button>
+
+    <!-- Left Panel: Policy Switcher, Live Battery Magazines, Layers -->
+    <div id="left-panel" class="panel hud-panel">
+      <div class="panel-head">
+        <h2>Layered Defense &amp; Magazines</h2>
+        <button class="collapse-btn" data-target="left-panel">▾</button>
       </div>
-      <div id="view-scope-note" style="font-size:10px;color:var(--amber);margin-top:3px;display:none;"></div>
-      <div id="status-line" style="font-size:10.5px;color:#8ea6b8;margin-top:3px;">Preparing 3D theater…</div>
-    </div>
-  </div>
+      <div class="panel-body">
+        <div class="subhead" style="margin-top:2px;">
+          <span>Live Exercise (COP)</span>
+          <span id="live-badge" class="badge" style="margin:0;">REPLAY</span>
+        </div>
+        <div class="btn-row">
+          <button id="btn-live-toggle" class="chip primary" type="button" style="flex:1;">▶ Start Live</button>
+          <button id="btn-live-holdfire" class="chip" type="button" disabled title="Suppress automated &amp; manual launches">🛑 Hold Fire</button>
+        </div>
+        <button id="btn-export-ledger" class="chip" type="button" disabled style="width:100%;margin-top:4px;font-size:10.5px;" title="Download immutable append-only Live LVC world-context ledger JSON">📋 Export LVC Ledger</button>
 
-  <!-- Left Panel: Policy Switcher, Live Battery Magazines, Layers -->
-  <div id="left-panel" class="panel hud-panel">
-    <div class="panel-head">
-      <h2>Layered Defense &amp; Magazines</h2>
-      <button class="collapse-btn" data-target="left-panel">▾</button>
-    </div>
-    <div class="panel-body">
-      <div class="subhead" style="margin-top:2px;">
-        <span>Live Exercise (COP)</span>
-        <span id="live-badge" class="badge" style="margin:0;">REPLAY</span>
-      </div>
-      <div class="btn-row">
-        <button id="btn-live-toggle" class="chip primary" type="button" style="flex:1;">▶ Start Live</button>
-        <button id="btn-live-holdfire" class="chip" type="button" disabled title="Suppress automated &amp; manual launches">🛑 Hold Fire</button>
-      </div>
+        <div class="subhead"><span>WTA Engagement Policy</span></div>
+        <div class="btn-row" id="policy-buttons"></div>
 
-      <div class="subhead"><span>WTA Engagement Policy</span></div>
-      <div class="btn-row" id="policy-buttons"></div>
+        <div class="subhead"><span>Live Battery Magazines</span></div>
+        <div id="magazine-bars"></div>
 
-      <div class="subhead"><span>Live Battery Magazines</span></div>
-      <div id="magazine-bars"></div>
+        <div class="subhead"><span>3D Scene Layers</span></div>
+        <div class="layer-grid">
+          <label class="layer-toggle"><input type="checkbox" id="tog-truth" checked /> Truth Threats</label>
+          <label class="layer-toggle"><input type="checkbox" id="tog-obs" checked /> Fused Tracks</label>
+          <label class="layer-toggle"><input type="checkbox" id="tog-civil" checked /> Civil Airliners</label>
+          <label class="layer-toggle"><input type="checkbox" id="tog-hazards" checked /> World Hazards</label>
+          <label class="layer-toggle"><input type="checkbox" id="tog-debris" checked /> Shrapnel Rain</label>
+          <label class="layer-toggle"><input type="checkbox" id="tog-rings" checked /> Battery Rings</label>
+          <label class="layer-toggle"><input type="checkbox" id="tog-buildings" checked /> Buildings</label>
+          <label class="layer-toggle"><input type="checkbox" id="tog-imagery" checked /> Sentinel-2</label>
+        </div>
 
-      <div class="subhead"><span>3D Scene Layers</span></div>
-      <div class="layer-grid">
-        <label class="layer-toggle"><input type="checkbox" id="tog-truth" checked /> Truth Threats</label>
-        <label class="layer-toggle"><input type="checkbox" id="tog-obs" checked /> Fused Tracks</label>
-        <label class="layer-toggle"><input type="checkbox" id="tog-civil" checked /> Civil Airliners</label>
-        <label class="layer-toggle"><input type="checkbox" id="tog-debris" checked /> Shrapnel Rain</label>
-        <label class="layer-toggle"><input type="checkbox" id="tog-rings" checked /> Battery Rings</label>
-        <label class="layer-toggle"><input type="checkbox" id="tog-buildings" checked /> Buildings</label>
-        <label class="layer-toggle"><input type="checkbox" id="tog-imagery" checked /> Sentinel-2</label>
-      </div>
-
-      <div class="subhead"><span>Threat Color Key</span></div>
-      <div style="font-size:10.5px;color:var(--muted);display:flex;flex-wrap:wrap;gap:6px;">
-        <span style="color:#ff3b5c;">● Ballistic</span>
-        <span style="color:#fb923c;">● Cruise</span>
-        <span style="color:#f472b6;">● UAV Swarm</span>
-        <span style="color:#fde047;">● Decoy</span>
-        <span style="color:#7dd3fc;">● Civil Airliner</span>
+        <div class="subhead"><span>Threat Color Key</span></div>
+        <div style="font-size:10.5px;color:var(--muted);display:flex;flex-wrap:wrap;gap:6px;">
+          <span style="color:#ff3b5c;">● Ballistic</span>
+          <span style="color:#fb923c;">● Cruise</span>
+          <span style="color:#f472b6;">● UAV Swarm</span>
+          <span style="color:#fde047;">● Decoy</span>
+          <span style="color:#7dd3fc;">● Civil Airliner</span>
+          <span style="color:#f97316;">● Smoke Plume</span>
+          <span style="color:#0ea5e9;">● Flood Zone</span>
+        </div>
       </div>
     </div>
   </div>
@@ -204,6 +212,7 @@
       </div>
 
       <div id="tab-score" class="tab-pane active">
+        <div id="world-metar-strip" style="display:none;font-size:10.5px;font-family:ui-monospace,Consolas,monospace;padding:5px 7px;border-radius:6px;background:rgba(56,189,248,0.08);border:1px solid var(--border-soft);margin-bottom:6px;color:var(--text);"></div>
         <div class="kpi-grid" id="kpi-grid"></div>
         <div id="delta-banner"></div>
         <div class="subhead"><span>Policy Comparison Table</span></div>

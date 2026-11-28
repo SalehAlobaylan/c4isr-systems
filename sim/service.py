@@ -676,17 +676,21 @@ class SimulationService:
                     self._jobs[job_id]["stage"] = stage
 
             try:
-                atm = AtmosphereModel.load(
+                from sim_core.world_context import WorldContextBundle
+
+                world_ctx = WorldContextBundle.from_payload(payload, env, environment_id=preset.id)
+                atm = AtmosphereModel.from_world_context(
                     env,
+                    world_ctx,
                     external_path=preset.weather_field_path,
                     override=spec.atmosphere,
                     cams_dust_path=preset.cams_dust_path,
                 )
                 if mode == "compare":
                     set_stage("2/4 Scanning terrain-masked radar & running Earliest baseline…")
-                    run_earliest = run_simulation(spec.with_policy("earliest"), env=env, atm=atm)
+                    run_earliest = run_simulation(spec.with_policy("earliest"), env=env, atm=atm, world_context=world_ctx)
                     set_stage("3/4 Optimizing Wind-Aware Safe-Window intercept & shrapnel…")
-                    run_safe = run_simulation(spec.with_policy("safe_window"), env=env, atm=atm)
+                    run_safe = run_simulation(spec.with_policy("safe_window"), env=env, atm=atm, world_context=world_ctx)
                     runs = [run_earliest, run_safe]
                     # Build comparison summary cleanly using compare_policies shape
                     summary_rows = {}
@@ -714,6 +718,7 @@ class SimulationService:
                             "driftDistanceM": fp.get("driftDistanceM"),
                             "blockedRoadKm": ri.get("blockedRoadKm"),
                             "emergencyDetourDelayS": ri.get("emergencyDetourDelayS"),
+                            "compoundDetourDelayS": ri.get("compoundDetourDelayS"),
                             "airspaceWarning": ad.get("warningLevel"),
                         }
                     delta = {}
@@ -736,23 +741,29 @@ class SimulationService:
                     }
                 else:
                     set_stage(f"2/4 Running {mode} simulation with terrain-masked radar & shrapnel…")
-                    run_single = run_simulation(spec.with_policy(mode), env=env, atm=atm)
+                    run_single = run_simulation(spec.with_policy(mode), env=env, atm=atm, world_context=world_ctx)
                     runs = [run_single]
                     comparison = None
 
                 set_stage("4/4 Saving partitioned artifacts & 3D replay bundle…")
-                clean_draft = {k: v for k, v in payload.items() if k not in ("_sync", "jobId")}
+                clean_draft = {k: v for k, v in payload.items() if k not in ("_sync", "jobId", "worldContextBundle")}
                 clean_draft["environmentId"] = preset.id
                 save_run_bundle(runs, run_dir, comparison_summary=comparison, source_draft=clean_draft)
                 overlay = _build_result_geojson(env, runs)
                 done_iso = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
 
                 primary_ev = runs[-1]["evaluation"]
+                wc_replay = runs[0]["manifest"].get("worldContext") or world_ctx.to_replay_dict(
+                    atmosphere_origin=atm.metadata().get("derivedOrigin")
+                )
                 final_fields = {
                     "status": "completed",
                     "stage": "Completed",
                     "completedAt": done_iso,
                     "comparison": comparison,
+                    "worldContextMode": world_ctx.mode,
+                    "worldContextSha256": world_ctx.context_sha256,
+                    "worldContextSummary": wc_replay.get("provenance"),
                     "summary": {
                         "policy": primary_ev["policy"],
                         "intercepted": primary_ev["interception"]["intercepted"],

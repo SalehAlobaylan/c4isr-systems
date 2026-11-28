@@ -27,7 +27,8 @@ from sim.physics import simulate_shrapnel_cloud
 from sim_core.atmosphere import AtmosphereModel
 from sim_core.environment import EnvironmentModel
 from sim_core.road_impact import get_road_analyzer
-from sim_core.traffic import CivilianTrack, check_airspace_deconfliction, load_frozen_traffic
+from sim_core.traffic import CivilianTrack, check_airspace_deconfliction, load_frozen_traffic, tracks_from_world_context
+from sim_core.world_context import WorldContextBundle
 
 from .contracts import (
     DERIVATION_LABEL,
@@ -93,34 +94,44 @@ def run_salvo_policy(
     surrogate: Any = None,
     ai_weights: np.ndarray | None = None,
     record_replay: bool = True,
+    world_context: WorldContextBundle | None = None,
 ) -> dict[str, Any]:
     """Execute one deterministic multi-threat salvo run under a single WTA policy."""
     t_wall0 = time.perf_counter()
     active_policy = policy or spec.policy
     rng_pk = np.random.default_rng(spec.seed + 77713)
 
-    # 1. Sealed EXERCISE_TRUTH Raid + Frozen EXERCISE_INPUT Civilian Airspace
+    # 1. Sealed EXERCISE_TRUTH Raid + Frozen/Historical World-Context Traffic & Hazards
     raid_truth = build_raid_truth(spec.threats, spec.assets, env, dt_s=spec.dt_s, duration_s=spec.duration_s)
     truth_by_id = {th.id: th for th in raid_truth}
     alive_threats: dict[str, ThreatTruth] = dict(truth_by_id)
     threat_status: dict[str, dict[str, Any]] = {
         th.id: {"status": "pending", "endS": th.arrival_s, "killedBy": None} for th in raid_truth
     }
-    civilian_tracks: list[CivilianTrack] = (
-        load_frozen_traffic(env, duration_s=spec.duration_s, seed=spec.seed)
-        if spec.enable_civilian_traffic
-        else []
-    )
+    if spec.enable_civilian_traffic:
+        civilian_tracks, obs_tr_n, syn_tr_n = tracks_from_world_context(
+            env, world_context, duration_s=spec.duration_s, seed=spec.seed
+        )
+    else:
+        civilian_tracks, obs_tr_n, syn_tr_n = [], 0, 0
+    world_hazards = world_context.hazards if (world_context is not None and world_context.enable_hazards) else []
+    smoke_plumes = world_context.smoke_plumes() if world_context is not None else []
     asset_by_id = {a.id: a for a in spec.assets}
 
     # 2. Multi-Sensor Observation Network & GNN/Kalman Fusion Engine
     prof = atm.profile_summary(0.0, 0.0)
     surf_wind = float(prof[0]["speedMps"]) if prof else 4.0
+    eff_vis = (
+        atm.effective_visibility_km(spec.visibility_km)
+        if (world_context is not None and world_context.enable_weather and world_context.weather and world_context.weather.has_observed_visibility)
+        else spec.visibility_km
+    )
     sensor_net = MultiSensorNetwork(
         spec.sensors,
         env,
-        visibility_km=spec.visibility_km,
+        visibility_km=eff_vis,
         surface_wind_mps=surf_wind,
+        smoke_plumes=smoke_plumes,
         seed=spec.seed,
     )
     fusion = MultiTrackFusionEngine(env)
@@ -211,13 +222,14 @@ def run_salvo_policy(
                     )
             for ct in civilian_tracks:
                 if ct.kind == "civilian_airliner":
+                    coop = ct.iff_cooperative_at(t_s)
                     airborne_entities.append(
                         {
                             "pos": ct.position_at(t_s),
                             "rcs_m2": 18.0,
                             "ir_signature": 0.75,
-                            "iff_cooperative": ct.iff_cooperative,
-                            "squawk": ct.squawk,
+                            "iff_cooperative": coop,
+                            "squawk": ct.squawk if coop else None,
                         }
                     )
             if airborne_entities:
@@ -453,6 +465,7 @@ def run_salvo_policy(
         np.asarray(shrapnel_n_all, dtype=np.float64),
         np.asarray(shrapnel_hz_all, dtype=bool),
         protected_center=(spec.assets[0].east, spec.assets[0].north),
+        world_hazards=world_hazards,
     )
 
     total_lethal = sum(1 for th in raid_truth if th.lethal)
@@ -600,6 +613,7 @@ def run_salvo_comparison(
     policies: tuple[str, ...] | None = None,
     surrogate: Any = None,
     source_draft: dict[str, Any] | None = None,
+    world_context: WorldContextBundle | None = None,
 ) -> dict[str, Any]:
     """Run Greedy vs Combinatorial WTA (plus AI Policy when trained) and assemble unified replay bundle."""
     t0 = time.perf_counter()
@@ -609,7 +623,15 @@ def run_salvo_comparison(
 
     runs: dict[str, dict[str, Any]] = {}
     for pol in policies:
-        runs[pol] = run_salvo_policy(spec, env=env, atm=atm, policy=pol, surrogate=surrogate, record_replay=True)
+        runs[pol] = run_salvo_policy(
+            spec,
+            env=env,
+            atm=atm,
+            policy=pol,
+            surrogate=surrogate,
+            record_replay=True,
+            world_context=world_context,
+        )
 
     # Policy comparison delta table
     comp_rows = {
@@ -660,6 +682,22 @@ def run_salvo_comparison(
         )
 
     first_run = next(iter(runs.values()))
+    civ_list = first_run["civilianTraffic"]
+    obs_tr_n = sum(1 for c in civ_list if c.get("epistemicOrigin") == "observed_public_evidence")
+    syn_tr_n = len(civ_list) - obs_tr_n
+    wc_replay = (
+        world_context.to_replay_dict(
+            effective_traffic_observed=obs_tr_n,
+            effective_traffic_synthetic=syn_tr_n,
+            atmosphere_origin=atm.metadata().get("derivedOrigin"),
+        )
+        if world_context is not None
+        else WorldContextBundle.synthetic_default(environment_id=spec.environment_id).to_replay_dict(
+            effective_traffic_observed=obs_tr_n,
+            effective_traffic_synthetic=syn_tr_n,
+            atmosphere_origin=atm.metadata().get("derivedOrigin"),
+        )
+    )
     replay = {
         "schema": SALVO_REPLAY_SCHEMA,
         "engineVersion": SALVO_ENGINE_VERSION,
@@ -669,10 +707,11 @@ def run_salvo_comparison(
         "scenario": {"scope": SCOPE_EXERCISE_INPUT, **spec.to_dict()},
         "environment": env.metadata(),
         "atmosphere": atm.metadata(),
+        "worldContext": wc_replay,
         "viewerContext": env.export_viewer_context(),
         "assets": assets_out,
         "sensors": sensors_out,
-        "civilianTraffic": first_run["civilianTraffic"],
+        "civilianTraffic": civ_list,
         "policies": list(policies),
         "runs": {pol: {k: v for k, v in r.items() if k != "civilianTraffic"} for pol, r in runs.items()},
         "comparison": {

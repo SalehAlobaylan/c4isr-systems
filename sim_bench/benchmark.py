@@ -29,6 +29,7 @@ def run_benchmark_suite(
     env_ids: list[str] | None = None,
     seeds: tuple[int, ...] = (1001, 2002),
     out_path: Path = DEFAULT_BENCH_OUT,
+    world_context_payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run frozen multi-biome benchmark across all available WTA policies."""
     t0 = time.perf_counter()
@@ -50,7 +51,13 @@ def run_benchmark_suite(
             for sd in seeds:
                 row: dict[str, Any] = {"biome": eid, "profile": prof_name, "seed": sd, "policies": {}}
                 for pol in policies:
-                    ev = rl_env.evaluate_episode(env_id=eid, seed=sd, raid=raid, policy=pol)
+                    ev = rl_env.evaluate_episode(
+                        env_id=eid,
+                        seed=sd,
+                        raid=raid,
+                        policy=pol,
+                        world_context_payload=world_context_payload,
+                    )
                     slim = {
                         "compositeScore": ev["compositeScore"],
                         "leakers": ev["leakers"],
@@ -84,6 +91,17 @@ def run_benchmark_suite(
         )
     leaderboard.sort(key=lambda x: x["meanCompositeScore"], reverse=True)
 
+    wc_meta = None
+    if isinstance(world_context_payload, dict):
+        doc = world_context_payload.get("worldContextBundle") or world_context_payload.get("worldContext") or world_context_payload
+        if isinstance(doc, dict):
+            wc_meta = {
+                "mode": doc.get("mode", "synthetic_baseline"),
+                "temporalLens": doc.get("temporalLens", "latest"),
+                "contextSha256": doc.get("contextSha256", ""),
+                "snapshotId": doc.get("snapshotId", ""),
+            }
+
     report = {
         "schema": "emad.sim-benchmark.v1",
         "generatedAt": dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
@@ -92,6 +110,7 @@ def run_benchmark_suite(
         "seeds": list(seeds),
         "surrogateActive": surrogate is not None,
         "aiPolicyActive": ai_model is not None,
+        "worldContext": wc_meta,
         "leaderboard": leaderboard,
         "cases": cases,
     }

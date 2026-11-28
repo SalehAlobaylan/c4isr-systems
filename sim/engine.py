@@ -24,7 +24,8 @@ from typing import Any
 import numpy as np
 
 from sim_core.road_impact import get_road_analyzer
-from sim_core.traffic import CivilianTrack, check_airspace_deconfliction, load_frozen_traffic
+from sim_core.traffic import CivilianTrack, check_airspace_deconfliction, load_frozen_traffic, tracks_from_world_context
+from sim_core.world_context import WorldContextBundle
 
 from .atmosphere import AtmosphereModel
 from .contracts import (
@@ -307,6 +308,7 @@ def run_simulation(
     base_dir: Path | None = None,
     env: EnvironmentModel | None = None,
     atm: AtmosphereModel | None = None,
+    world_context: WorldContextBundle | None = None,
 ) -> dict[str, Any]:
     """Execute one complete deterministic simulation run and return all 4 EMAD partitions."""
     root = base_dir or Path.cwd()
@@ -320,7 +322,7 @@ def run_simulation(
         )
     if atm is None:
         ext_weather = _resolve_path(root, spec.weather_field_path) if spec.weather_field_path else None
-        atm = AtmosphereModel.load(env, external_path=ext_weather, override=spec.atmosphere)
+        atm = AtmosphereModel.from_world_context(env, world_context, external_path=ext_weather, override=spec.atmosphere)
 
     # Resolve launch site and protected zone center
     se, sn, sagl = spec.interceptor_site.position_enu
@@ -334,12 +336,14 @@ def run_simulation(
         protected_center = (float(last_wp[0]), float(last_wp[1]))
     protected_ground = env.height_at(protected_center[0], protected_center[1], fallback=env.up_median)
 
-    # Stage 0: Freeze Civilian Airspace & Maritime Traffic (EXERCISE_INPUT)
-    civilian_tracks: list[CivilianTrack] = (
-        load_frozen_traffic(env, duration_s=spec.duration_s, seed=spec.seed)
-        if spec.enable_civilian_traffic
-        else []
-    )
+    # Stage 0: Freeze Civilian Airspace & Maritime Traffic (EXERCISE_INPUT / World-Context)
+    if spec.enable_civilian_traffic:
+        civilian_tracks, obs_tr_n, syn_tr_n = tracks_from_world_context(
+            env, world_context, duration_s=spec.duration_s, seed=spec.seed
+        )
+    else:
+        civilian_tracks, obs_tr_n, syn_tr_n = [], 0, 0
+    world_hazards = world_context.hazards if (world_context is not None and world_context.enable_hazards) else []
 
     # Stage 1: Inbound Threat Truth Trajectory
     threat_samples = build_threat_trajectory(spec.threat, env, duration_s=spec.duration_s, dt_s=spec.dt_s)
@@ -395,6 +399,7 @@ def run_simulation(
                 np.array([f["impactEnu"][1] for f in frags], dtype=np.float64),
                 np.array([bool(f["hazardous"]) for f in frags], dtype=bool),
                 protected_center=protected_center,
+                world_hazards=world_hazards,
             )
 
     # Trim threat truth trajectory & post-intercept observations after intercept instant
@@ -475,6 +480,20 @@ def run_simulation(
     )
     run_id = "simrun_" + hashlib.sha256(run_id_seed.encode("utf-8")).hexdigest()[:16]
 
+    wc_replay = (
+        world_context.to_replay_dict(
+            effective_traffic_observed=obs_tr_n,
+            effective_traffic_synthetic=syn_tr_n,
+            atmosphere_origin=atm.metadata().get("derivedOrigin"),
+        )
+        if world_context is not None
+        else WorldContextBundle.synthetic_default().to_replay_dict(
+            effective_traffic_observed=obs_tr_n,
+            effective_traffic_synthetic=syn_tr_n,
+            atmosphere_origin=atm.metadata().get("derivedOrigin"),
+        )
+    )
+
     manifest_doc = {
         "schema": SCHEMA_RUN_MANIFEST,
         "scope": SCOPE_EXERCISE_INPUT,
@@ -486,6 +505,7 @@ def run_simulation(
         "scenario": spec.to_dict(),
         "environment": env.metadata(),
         "atmosphere": atm.metadata(),
+        "worldContext": wc_replay,
         "radarPositionEnu": radar_scan["radarPositionEnu"],
         "launcherPositionEnu": [round(float(v), 2) for v in launch_pos],
         "protectedZone": {
@@ -688,6 +708,7 @@ def save_run_bundle(
         "description": primary["manifest"]["scenario"]["description"],
         "environment": primary["manifest"]["environment"],
         "atmosphere": primary["manifest"]["atmosphere"],
+        "worldContext": primary["manifest"].get("worldContext"),
         "radarPositionEnu": primary["manifest"]["radarPositionEnu"],
         "launcherPositionEnu": primary["manifest"]["launcherPositionEnu"],
         "protectedZone": primary["manifest"]["protectedZone"],

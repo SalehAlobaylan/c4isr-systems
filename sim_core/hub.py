@@ -289,6 +289,47 @@ class HubRouter:
             env_id = qs.get("environmentId", [None])[0]
             return json_response({"networks": self.hub.networks.list(environment_id=env_id)})
 
+        # Standalone zero-Docker fallback routes for the World-Context Bridge
+        if method == "POST" and req_path == "/api/world-context/preview":
+            from .world_context import build_standalone_preview
+
+            try:
+                req = json.loads(body.decode("utf-8")) if body else {}
+            except Exception:
+                return json_response({"error": "invalid JSON body"}, HTTPStatus.BAD_REQUEST)
+            env_id = str(req.get("environmentId") or next(iter(self.hub.cache.presets)))
+            if env_id not in self.hub.cache.presets:
+                return json_response({"error": f"Unknown environmentId: {env_id}"}, HTTPStatus.NOT_FOUND)
+            _, env = self.hub.cache.get_env(env_id)
+            return json_response(build_standalone_preview(env, env_id, req))
+        if method == "GET" and req_path == "/api/world-context/snapshots":
+            return json_response({"snapshots": []})
+        if method == "POST" and req_path == "/api/world-context/snapshots":
+            from .world_context import build_standalone_preview
+
+            try:
+                req = json.loads(body.decode("utf-8")) if body else {}
+            except Exception:
+                return json_response({"error": "invalid JSON body"}, HTTPStatus.BAD_REQUEST)
+            env_id = str(req.get("environmentId") or next(iter(self.hub.cache.presets)))
+            if env_id not in self.hub.cache.presets:
+                return json_response({"error": f"Unknown environmentId: {env_id}"}, HTTPStatus.NOT_FOUND)
+            _, env = self.hub.cache.get_env(env_id)
+            prev = build_standalone_preview(env, env_id, req)
+            return json_response(
+                {
+                    "id": "wcsnap_offline",
+                    "environmentId": env_id,
+                    "title": str(req.get("title") or f"{env_id} (offline)"),
+                    "mode": prev["provenance"]["mode"],
+                    "temporalLens": prev["provenance"]["temporalLens"],
+                    "contentSha256": prev["provenance"]["contextSha256"],
+                    "summary": prev["provenance"],
+                    "bundle": prev["bundle"],
+                },
+                HTTPStatus.CREATED,
+            )
+
         # Namespaced engine routes: /api/{sim,coverage,salvo,bench}/* and /internal/{sim,coverage,salvo,bench}/*
         for api_root in ("/api", "/internal"):
             if req_path.startswith(f"{api_root}/sim/"):

@@ -28,6 +28,7 @@ type RunEvent struct {
 type Scheduler struct {
 	worker *WorkerClient
 	store  *Store
+	world  *WorldContextAssembler
 	logger *slog.Logger
 	slots  chan struct{}
 
@@ -53,6 +54,10 @@ func NewScheduler(worker *WorkerClient, store *Store, maxConcurrent int, logger 
 		cancels: make(map[string]context.CancelFunc),
 		idemp:   make(map[string]string),
 	}
+}
+
+func (s *Scheduler) SetWorldAssembler(world *WorldContextAssembler) {
+	s.world = world
 }
 
 func newJobID(engine string) string {
@@ -154,20 +159,47 @@ func (s *Scheduler) Submit(
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
+
+	// Copy payload and inject pinned jobId + resolved WorldContextBundle so Go & Python stay deterministic.
+	workerPayload := make(map[string]any, len(payload)+3)
+	for k, v := range payload {
+		workerPayload[k] = v
+	}
+	workerPayload["jobId"] = jobID
+	delete(workerPayload, "_sync")
+
+	wcMode := WorldModeSynthetic
+	wcSha := ""
+	var wcSummary any
+	wcBlobKey := ""
+	if s.world != nil {
+		if bundle, sum, _ := s.world.ResolveForPayload(ctx, envID, workerPayload); bundle != nil {
+			workerPayload["worldContextBundle"] = bundle
+			wcMode = bundle.Mode
+			wcSha = bundle.ContextSha256
+			wcSummary = sum
+			wcBlobKey = s.store.PersistWorldBundleBlob(ctx, *bundle)
+		}
+	}
+
 	rec := RunRecord{
-		JobID:          jobID,
-		Engine:         engine,
-		EnvironmentID:  envID,
-		Title:          title,
-		Mode:           mode,
-		Seed:           seed,
-		Status:         "queued",
-		Stage:          "Queued in Go concurrency scheduler…",
-		WorkerJobID:    jobID,
-		CreatedBy:      actorID,
-		CreatedAt:      now,
-		ViewerURL:      viewerPathForEngine(engine, jobID),
-		ScenarioSha256: scenarioHash,
+		JobID:               jobID,
+		Engine:              engine,
+		EnvironmentID:       envID,
+		Title:               title,
+		Mode:                mode,
+		Seed:                seed,
+		Status:              "queued",
+		Stage:               "Queued in Go concurrency scheduler…",
+		WorkerJobID:         jobID,
+		CreatedBy:           actorID,
+		CreatedAt:           now,
+		ViewerURL:           viewerPathForEngine(engine, jobID),
+		ScenarioSha256:      scenarioHash,
+		WorldContextMode:    wcMode,
+		WorldContextSha256:  wcSha,
+		WorldContextSummary: wcSummary,
+		WorldContextBlobKey: wcBlobKey,
 	}
 	s.store.SaveRun(ctx, rec)
 	s.publish(jobID, "stage", rec)
@@ -178,14 +210,6 @@ func (s *Scheduler) Submit(
 		s.idemp[dedupKey] = jobID
 		s.mu.Unlock()
 	}
-
-	// Copy payload and inject pinned jobId so Go & Python share exact run identity.
-	workerPayload := make(map[string]any, len(payload)+2)
-	for k, v := range payload {
-		workerPayload[k] = v
-	}
-	workerPayload["jobId"] = jobID
-	delete(workerPayload, "_sync")
 
 	// Detach background execution context from incoming HTTP request cancel, but keep auth values.
 	bgCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))

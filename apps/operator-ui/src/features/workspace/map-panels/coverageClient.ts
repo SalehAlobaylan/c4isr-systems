@@ -7,6 +7,7 @@ import {
   startUnifiedLocalSimHub,
   subscribeSimPlatformRun,
 } from './simPlatformGateway'
+import type { WorldContextConfig } from './worldContextClient'
 
 export type CovPlacementTool = null | 'add-radar' | 'add-eo_ir' | 'add-acoustic' | 'add-jammer' | 'asset' | 'route-pt'
 export type CovSensorType = 'radar' | 'eo_ir' | 'acoustic'
@@ -135,6 +136,7 @@ export interface CovSetupDraft {
   jammers?: CovJammerDraft[]
   includeBuildings: boolean
   mapLayerAglM: number
+  worldContext?: WorldContextConfig
 }
 
 export interface CovSensorDefaults {
@@ -285,6 +287,7 @@ export const findCovAdversarialRoute = (payload: {
   assetLat?: number
   jammers?: CovJammerDraft[]
   sensors: unknown[]
+  worldContext?: WorldContextConfig
 }) =>
   covJson<CovAdversarialRoute>('/adversarial-route', {
     method: 'POST',

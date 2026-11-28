@@ -14,6 +14,7 @@ import numpy as np
 from salvo_defense.engine import run_salvo_policy
 from salvo_defense.service import SalvoService
 from sim_core.atmosphere import AtmosphereModel, AtmosphereOverrideConfig
+from sim_core.world_context import WorldContextBundle
 
 
 class SalvoRLEnv:
@@ -46,6 +47,7 @@ class SalvoRLEnv:
         policy: str = "ai_policy",
         ai_weights: np.ndarray | None = None,
         visibility_km: float = 10.0,
+        world_context_payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         preset, env = self.service._get_env(env_id)
         payload = dict(self._defaults_cache[env_id])
@@ -53,8 +55,16 @@ class SalvoRLEnv:
         payload["visibilityKm"] = float(visibility_km)
         if raid is not None:
             payload["raid"] = {**payload["raid"], **raid}
-        _, _, spec = self.service.build_scenario(payload)
+        world_ctx: WorldContextBundle | None = None
         atm = self._atm_cache[env_id]
+        if world_context_payload is not None:
+            world_ctx = WorldContextBundle.from_payload(world_context_payload, env, environment_id=env_id)
+            atm = AtmosphereModel.from_world_context(
+                env, world_ctx, external_path=preset.weather_field_path, cams_dust_path=preset.cams_dust_path
+            )
+            if world_ctx.enable_weather and world_ctx.weather is not None and world_ctx.weather.has_observed_visibility:
+                payload["visibilityKm"] = atm.effective_visibility_km(float(visibility_km))
+        _, _, spec = self.service.build_scenario(payload)
         res = run_salvo_policy(
             spec,
             env=env,
@@ -63,5 +73,6 @@ class SalvoRLEnv:
             surrogate=self.surrogate,
             ai_weights=ai_weights,
             record_replay=False,
+            world_context=world_ctx,
         )
         return res["evaluation"]

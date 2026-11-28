@@ -23,6 +23,7 @@ import (
 type Service struct {
 	Worker               *WorkerClient
 	Store                *Store
+	World                *WorldContextAssembler
 	Scheduler            *Scheduler
 	Sessions             *SessionCoordinator
 	Logger               *slog.Logger
@@ -42,11 +43,15 @@ func NewService(
 	}
 	worker := NewWorkerClient(workerURL, workerSecret)
 	store := NewStore(pool, blobs, logger)
+	world := NewWorldContextAssembler(pool, worker, store, logger)
 	scheduler := NewScheduler(worker, store, maxConcurrent, logger)
+	scheduler.SetWorldAssembler(world)
 	sessions := NewSessionCoordinator(worker, store, logger)
+	sessions.SetWorldAssembler(world)
 	return &Service{
 		Worker:               worker,
 		Store:                store,
+		World:                world,
 		Scheduler:            scheduler,
 		Sessions:             sessions,
 		Logger:               logger,
@@ -68,6 +73,14 @@ func (s *Service) Mount(r chi.Router) {
 		sr.Get("/biomes/{id}/imagery.json", s.handleBiomeAsset("imagery.json"))
 		sr.Get("/networks", s.handleListNetworks)
 		sr.Post("/networks", s.handleExportNetwork)
+
+		// Real-world PUBLIC_EVIDENCE -> Simulation World-Context Bridge
+		sr.Route("/world-context", func(wr chi.Router) {
+			wr.Post("/preview", s.handleWorldContextPreview)
+			wr.Get("/snapshots", s.handleListWorldSnapshots)
+			wr.Post("/snapshots", s.handleCreateWorldSnapshot)
+			wr.Get("/snapshots/{id}", s.handleGetWorldSnapshot)
+		})
 
 		// Unified run queries
 		sr.Get("/runs", s.handleListAllRuns)
@@ -94,9 +107,9 @@ func (s *Service) Mount(r chi.Router) {
 				er.Get("/runs/{id}/imagery.json", s.handleRunStaticAsset(engine, "imagery.json"))
 				er.Post("/runs/{id}/cancel", s.handleCancelRun(engine))
 				if engine == "coverage" {
-					er.Post("/los-profile", s.proxyWorkerPOST("/api/coverage/los-profile"))
-					er.Post("/preview-sensor", s.proxyWorkerPOST("/api/coverage/preview-sensor"))
-					er.Post("/adversarial-route", s.proxyWorkerPOST("/api/coverage/adversarial-route"))
+					er.Post("/los-profile", s.handleWorldEnrichedPOST("/api/coverage/los-profile"))
+					er.Post("/preview-sensor", s.handleWorldEnrichedPOST("/api/coverage/preview-sensor"))
+					er.Post("/adversarial-route", s.handleWorldEnrichedPOST("/api/coverage/adversarial-route"))
 					er.Post("/export-network", s.handleExportNetwork)
 				}
 			})
@@ -108,8 +121,8 @@ func (s *Service) Mount(r chi.Router) {
 			br.Get("/environments", s.proxyWorkerGET("/api/bench/environments"))
 			br.Get("/models", s.proxyWorkerGET("/api/bench/models"))
 			br.Get("/leaderboard", s.proxyWorkerGET("/api/bench/leaderboard"))
-			br.Post("/monte-carlo", s.proxyWorkerPOST("/api/bench/monte-carlo"))
-			br.Post("/benchmark", s.proxyWorkerPOST("/api/bench/benchmark"))
+			br.Post("/monte-carlo", s.handleWorldEnrichedPOST("/api/bench/monte-carlo"))
+			br.Post("/benchmark", s.handleWorldEnrichedPOST("/api/bench/benchmark"))
 		})
 
 		// Live interactive command-in-the-loop sessions
@@ -118,6 +131,7 @@ func (s *Service) Mount(r chi.Router) {
 			lr.Post("/", s.handleStartSession)
 			lr.Get("/{id}", s.handleGetSession)
 			lr.Get("/{id}/events", s.handleSessionSSE)
+			lr.Get("/{id}/world-ledger", s.handleSessionWorldLedger)
 			lr.Post("/{id}/commands", s.handleSessionCommand)
 			lr.Post("/{id}/control", s.handleSessionControl)
 			lr.Post("/{id}/step", s.handleSessionStep)
@@ -650,6 +664,26 @@ func (s *Service) handleSessionStop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, snap)
+}
+
+func (s *Service) handleSessionWorldLedger(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	mode, blobKey, entries, ok := s.Sessions.WorldLedger(id)
+	if !ok {
+		httpx.Error(w, apperr.NotFound("live session", id))
+		return
+	}
+	if entries == nil {
+		entries = []WorldLedgerEntry{}
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{
+		"schema":     "emad.world-context-ledger.v1",
+		"sessionId":  id,
+		"worldMode":  mode,
+		"blobKey":    blobKey,
+		"entryCount": len(entries),
+		"entries":    entries,
+	})
 }
 
 func (s *Service) handleSessionSSE(w http.ResponseWriter, r *http.Request) {

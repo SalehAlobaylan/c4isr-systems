@@ -441,11 +441,23 @@ class CoverageService:
 
         threat_in = payload.get("threat") or {}
         weather_in = payload.get("weather") or {}
+        from sim_core.world_context import WorldContextBundle
+
+        world_ctx = WorldContextBundle.from_payload(payload, env, environment_id=preset.id)
         era5_wind, era5_src = self._era5_surface_wind(preset, env)
+        vis_km = _clampf(weather_in.get("visibilityKm"), 0.2, 50.0, 10.0)
         if weather_in.get("useEra5Wind", True):
             wind, wind_src = era5_wind, era5_src
         else:
             wind, wind_src = _clampf(weather_in.get("surfaceWindMps"), 0.0, 40.0, 0.0), "operator override"
+
+        if world_ctx.enable_weather and world_ctx.weather is not None:
+            if world_ctx.weather.has_observed_wind and world_ctx.weather.wind_speed_mps is not None and weather_in.get("useEra5Wind", True):
+                wind = float(world_ctx.weather.wind_speed_mps)
+                st_label = ",".join(world_ctx.weather.station_ids[:2]) or "METAR"
+                wind_src = f"METAR ({st_label}) + ERA5 blended"
+            if world_ctx.weather.has_observed_visibility and world_ctx.weather.visibility_km is not None and not weather_in.get("overrideVisibility"):
+                vis_km = float(world_ctx.weather.visibility_km)
         opt_in = payload.get("optimizer") or {}
         extra_type = str(opt_in.get("extraSensorType", "radar"))
         if extra_type not in SENSOR_TYPES:
@@ -481,7 +493,7 @@ class CoverageService:
                 label=str(threat_in.get("label") or "Threat")[:60],
             ),
             weather=WeatherSpec(
-                visibility_km=_clampf(weather_in.get("visibilityKm"), 0.2, 50.0, 10.0),
+                visibility_km=vis_km,
                 surface_wind_mps=wind,
                 wind_source=wind_src,
             ),
@@ -500,6 +512,7 @@ class CoverageService:
             include_buildings=bool(payload.get("includeBuildings", True)),
             analysis_cell_m=_clampf(payload.get("analysisCellM"), 20.0, 500.0, 60.0) if payload.get("analysisCellM") else None,
             jammers=jammers,
+            extra={"worldContext": world_ctx},
         )
         return preset, env, obs, scenario
 
@@ -687,6 +700,28 @@ class CoverageService:
         return self.get_run(job_id) or record
 
     # -- Real-time interactive 3D workbench queries (~5-15 ms!) -----------
+    def _extract_world_smoke_plumes(
+        self,
+        env: EnvironmentModel,
+        env_id: str,
+        payload: dict[str, Any],
+    ) -> tuple[list[Any], Any]:
+        """Extract FIRMS smoke plumes & optional METAR weather from worldContextBundle or inline hazards."""
+        from sim_core.world_context import WorldContextBundle
+
+        if "worldContextBundle" in payload or "worldContext" in payload:
+            wc = WorldContextBundle.from_payload(payload, env, environment_id=env_id)
+            return wc.smoke_plumes(), wc.weather if wc.enable_weather else None
+        inline_hazards = payload.get("hazards") or payload.get("smokePlumes")
+        if isinstance(inline_hazards, list) and inline_hazards:
+            wc = WorldContextBundle.from_payload(
+                {"mode": "frozen_snapshot", "enableHazards": True, "hazards": inline_hazards},
+                env,
+                environment_id=env_id,
+            )
+            return wc.smoke_plumes(), None
+        return [], None
+
     def los_profile(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Compute exact 8m terrain+building LOS rays & elevation profiles from sensors to a clicked 3D cell."""
         env_id = str(payload.get("environmentId") or next(iter(self._presets)))
@@ -696,10 +731,13 @@ class CoverageService:
         target_north = float(payload["targetNorth"])
         target_agl = _clampf(payload.get("targetAglM"), 1.0, 5000.0, 30.0)
         include_buildings = bool(payload.get("includeBuildings", True))
+        smoke_plumes, world_wx = self._extract_world_smoke_plumes(env, env_id, payload)
         threat = ThreatSpec(rcs_m2=_clampf(payload.get("rcsM2"), 0.001, 50.0, 0.1))
+        vis_default = float(world_wx.visibility_km) if (world_wx and world_wx.visibility_km is not None) else 10.0
+        wind_default = float(world_wx.wind_speed_mps) if (world_wx and world_wx.wind_speed_mps is not None) else 0.0
         weather = WeatherSpec(
-            visibility_km=_clampf(payload.get("visibilityKm"), 0.2, 50.0, 10.0),
-            surface_wind_mps=_clampf(payload.get("surfaceWindMps"), 0.0, 40.0, 0.0),
+            visibility_km=_clampf(payload.get("visibilityKm"), 0.2, 50.0, vis_default),
+            surface_wind_mps=_clampf(payload.get("surfaceWindMps"), 0.0, 40.0, wind_default),
         )
 
         sensors_in = payload.get("sensors") or []
@@ -739,6 +777,7 @@ class CoverageService:
             weather=weather,
             include_buildings=include_buildings,
             jammers=self._parse_inline_jammers(env, payload.get("jammers")),
+            smoke_plumes=smoke_plumes,
         )
 
     def preview_sensor(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -758,10 +797,14 @@ class CoverageService:
         grid_cell_m = _clampf(payload.get("gridCellM"), 20.0, 500.0, 80.0) if payload.get("gridCellM") else None
         grid = AnalysisGrid.build(obs, cell_m=grid_cell_m)
         include_buildings = bool(payload.get("includeBuildings", True))
+        smoke_plumes, world_wx = self._extract_world_smoke_plumes(env, env_id, payload)
+        jammers = self._parse_inline_jammers(env, payload.get("jammers"))
         threat = ThreatSpec(rcs_m2=_clampf(payload.get("rcsM2"), 0.001, 50.0, 0.1))
+        vis_default = float(world_wx.visibility_km) if (world_wx and world_wx.visibility_km is not None) else 10.0
+        wind_default = float(world_wx.wind_speed_mps) if (world_wx and world_wx.wind_speed_mps is not None) else 0.0
         weather = WeatherSpec(
-            visibility_km=_clampf(payload.get("visibilityKm"), 0.2, 50.0, 10.0),
-            surface_wind_mps=_clampf(payload.get("surfaceWindMps"), 0.0, 40.0, 0.0),
+            visibility_km=_clampf(payload.get("visibilityKm"), 0.2, 50.0, vis_default),
+            surface_wind_mps=_clampf(payload.get("surfaceWindMps"), 0.0, 40.0, wind_default),
         )
         sensor = SensorSpec(
             id=str(payload.get("id") or f"preview-{stype}"),
@@ -778,7 +821,15 @@ class CoverageService:
             origin="preview",
         )
         rng = effective_range_m(sensor, threat, weather)
-        floor = floor_agl_map(obs, grid, sensor, rng, include_buildings=include_buildings)
+        floor = floor_agl_map(
+            obs,
+            grid,
+            sensor,
+            rng,
+            include_buildings=include_buildings,
+            jammers=jammers,
+            smoke_plumes=smoke_plumes,
+        )
         site_up, ant_up = sensor_site_up(obs, sensor)
         lon, lat, _ = env.enu_to_geodetic(east, north, ant_up)
         return {
@@ -844,10 +895,21 @@ class CoverageService:
         if start_edge not in ("any", "north", "south", "east", "west"):
             start_edge = "any"
 
+        smoke_plumes, world_wx = self._extract_world_smoke_plumes(env, env_id, payload)
         threat = ThreatSpec(rcs_m2=_clampf(payload.get("rcsM2"), 0.001, 50.0, 0.1))
+        vis_val = (
+            float(world_wx.visibility_km)
+            if (world_wx is not None and world_wx.visibility_km is not None)
+            else _clampf(payload.get("visibilityKm"), 0.2, 50.0, 10.0)
+        )
+        wind_val = (
+            float(world_wx.wind_speed_mps)
+            if (world_wx is not None and world_wx.wind_speed_mps is not None)
+            else _clampf(payload.get("surfaceWindMps"), 0.0, 40.0, 0.0)
+        )
         weather = WeatherSpec(
-            visibility_km=_clampf(payload.get("visibilityKm"), 0.2, 50.0, 10.0),
-            surface_wind_mps=_clampf(payload.get("surfaceWindMps"), 0.0, 40.0, 0.0),
+            visibility_km=_clampf(vis_val, 0.2, 50.0, 10.0),
+            surface_wind_mps=_clampf(wind_val, 0.0, 40.0, 0.0),
         )
         jammers = self._parse_inline_jammers(env, payload.get("jammers"))
 
@@ -888,7 +950,15 @@ class CoverageService:
             )
             rng = effective_range_m(spec, threat, weather)
             floors_list.append(
-                floor_agl_map(obs, grid, spec, rng, include_buildings=include_buildings, jammers=jammers)
+                floor_agl_map(
+                    obs,
+                    grid,
+                    spec,
+                    rng,
+                    include_buildings=include_buildings,
+                    jammers=jammers,
+                    smoke_plumes=smoke_plumes,
+                )
             )
             sensor_ids.append(spec.id)
 

@@ -6,6 +6,7 @@ import {
   startUnifiedLocalSimHub,
   subscribeSimPlatformRun,
 } from './simPlatformGateway'
+import type { WorldContextConfig } from './worldContextClient'
 
 export type SalvoPlacementTool = null | 'add-sam' | 'add-shorad' | 'add-pd' | 'move-asset'
 export type SalvoBatteryTier = 'tier1_sam' | 'tier2_shorad' | 'tier3_point_defense'
@@ -91,6 +92,7 @@ export interface SalvoSetupDraft {
   batteries: SalvoBatteryDraft[]
   sensors: SalvoSensorDraft[]
   sensorNetworkId: string | null
+  worldContext?: WorldContextConfig
 }
 
 export interface SalvoEnvironment {

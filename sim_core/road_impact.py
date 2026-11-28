@@ -1,19 +1,21 @@
 """OSM Road-Network Disruption & Emergency-Response Detour Analyzer.
 
 Builds a lightweight topologically snapped road graph from an
-``EnvironmentModel``'s retained OSM road geometries and evaluates how falling
-hazardous intercept debris affects arterial mobility and emergency-response
-routing (pure-Python ``heapq`` Dijkstra, zero external graph dependencies).
+``EnvironmentModel``'s retained OSM road geometries and evaluates both:
+  1. Pre-existing real-world ``PUBLIC_EVIDENCE`` hazard closures / slowdowns
+     (EONET floods, USGS seismic disruptions, GDACS alerts, FIRMS fire perimeters)
+  2. Compound falling intercept debris impacts on top of active road hazards
+using pure-Python ``heapq`` Dijkstra with zero external graph dependencies.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 import heapq
 import math
-from typing import Any
+from typing import Any, Iterable
 
 import numpy as np
-from shapely.geometry import Point
+from shapely.geometry import LineString, Point, Polygon
 
 from .environment import EnvironmentModel
 
@@ -85,7 +87,6 @@ class RoadImpactAnalyzer:
                 coords = list(line.coords)
                 if len(coords) < 2:
                     continue
-                # Collapse intermediate vertices along straight roads while keeping endpoints & ~180m hops
                 prev_e, prev_n = float(coords[0][0]), float(coords[0][1])
                 u = self._get_or_add_node(prev_e, prev_n)
                 acc_len = 0.0
@@ -125,8 +126,6 @@ class RoadImpactAnalyzer:
         self._edge_mid_n = np.array([e.mid_n for e in self.edges], dtype=np.float64) if self.edges else np.zeros(0)
         self._node_e = np.array([p[0] for p in self.nodes], dtype=np.float64) if self.nodes else np.zeros(0)
         self._node_n = np.array([p[1] for p in self.nodes], dtype=np.float64) if self.nodes else np.zeros(0)
-
-        # Keep largest connected component anchor nodes for emergency response routing
         self._main_nodes = self._largest_component()
 
     def _largest_component(self) -> list[int]:
@@ -158,7 +157,13 @@ class RoadImpactAnalyzer:
         d2 = (self._node_e[idx] - east) ** 2 + (self._node_n[idx] - north) ** 2
         return int(idx[int(np.argmin(d2))])
 
-    def _shortest_path_s(self, start: int, goal: int, blocked_edges: set[int]) -> float | None:
+    def _shortest_path_s(
+        self,
+        start: int,
+        goal: int,
+        blocked_edges: set[int],
+        speed_scales: dict[int, float] | None = None,
+    ) -> float | None:
         if start == goal:
             return 0.0
         dist: dict[int, float] = {start: 0.0}
@@ -172,11 +177,93 @@ class RoadImpactAnalyzer:
             for nb, eid in self.adj[u]:
                 if eid in blocked_edges:
                     continue
-                nd = d + self.edges[eid].travel_s
+                scale = speed_scales.get(eid, 1.0) if speed_scales else 1.0
+                if scale <= 0.01:
+                    continue
+                nd = d + self.edges[eid].travel_s / scale
                 if nd < dist.get(nb, float("inf")):
                     dist[nb] = nd
                     heapq.heappush(heap, (nd, nb))
         return None
+
+    def pre_existing_hazard_closures(
+        self,
+        world_hazards: Iterable[Any] | None,
+    ) -> tuple[set[int], dict[int, float], list[str]]:
+        """Map active real-world hazard footprints (floods, quakes, fires) onto OSM road edges."""
+        blocked: set[int] = set()
+        speed_scales: dict[int, float] = {}
+        titles: list[str] = []
+        if not self.edges or not world_hazards:
+            return blocked, speed_scales, titles
+
+        for hz in world_hazards:
+            blocks = getattr(hz, "blocks_roads", False)
+            if not blocks:
+                continue
+            center = getattr(hz, "center_enu", None)
+            poly_pts = getattr(hz, "polygon_enu", None) or []
+            radius = float(getattr(hz, "radius_m", 350.0))
+            passable = bool(getattr(hz, "road_passable", True))
+            scale = max(0.0, min(1.0, float(getattr(hz, "road_speed_scale", 1.0))))
+            title = str(getattr(hz, "title", "") or getattr(hz, "kind", "hazard"))
+
+            poly = Polygon(poly_pts) if len(poly_pts) >= 3 else None
+            if poly is not None and not poly.is_valid:
+                poly = poly.buffer(0)
+
+            if poly is not None and not poly.is_empty:
+                minx, miny, maxx, maxy = poly.bounds
+                pad = 160.0
+                cand = np.nonzero(
+                    (self._edge_mid_e >= minx - pad)
+                    & (self._edge_mid_e <= maxx + pad)
+                    & (self._edge_mid_n >= miny - pad)
+                    & (self._edge_mid_n <= maxy + pad)
+                )[0]
+                hit_any = False
+                for ei in cand:
+                    ed = self.edges[int(ei)]
+                    if poly.intersects(LineString([ed.p0, ed.p1])):
+                        hit_any = True
+                        if not passable or scale <= 0.05:
+                            blocked.add(int(ei))
+                        else:
+                            speed_scales[int(ei)] = min(speed_scales.get(int(ei), 1.0), scale)
+                if hit_any:
+                    titles.append(title)
+            elif center is not None and len(center) >= 2:
+                ce, cn = float(center[0]), float(center[1])
+                pad = radius + 160.0
+                cand = np.nonzero(
+                    (self._edge_mid_e >= ce - pad)
+                    & (self._edge_mid_e <= ce + pad)
+                    & (self._edge_mid_n >= cn - pad)
+                    & (self._edge_mid_n <= cn + pad)
+                )[0]
+                r2 = radius * radius
+                hit_any = False
+                for ei in cand:
+                    ed = self.edges[int(ei)]
+                    x0, y0 = ed.p0
+                    x1, y1 = ed.p1
+                    dx, dy = x1 - x0, y1 - y0
+                    l2 = dx * dx + dy * dy
+                    if l2 < 1e-6:
+                        d2 = (ce - x0) ** 2 + (cn - y0) ** 2
+                    else:
+                        t = max(0.0, min(1.0, ((ce - x0) * dx + (cn - y0) * dy) / l2))
+                        d2 = (ce - (x0 + t * dx)) ** 2 + (cn - (y0 + t * dy)) ** 2
+                    if d2 <= r2:
+                        hit_any = True
+                        if not passable or scale <= 0.05:
+                            blocked.add(int(ei))
+                        else:
+                            speed_scales[int(ei)] = min(speed_scales.get(int(ei), 1.0), scale)
+                if hit_any:
+                    titles.append(title)
+
+        return blocked, speed_scales, titles
 
     def evaluate_debris_impact(
         self,
@@ -186,84 +273,92 @@ class RoadImpactAnalyzer:
         *,
         block_radius_m: float = 36.0,
         protected_center: tuple[float, float] | None = None,
+        world_hazards: Iterable[Any] | None = None,
     ) -> dict[str, Any]:
-        """Compute blocked road segments, km, and emergency-response detour time from debris impacts."""
-        if not self.edges or len(impact_east) == 0:
-            return {
-                "derivation": "derived/osm-road-graph-dijkstra",
-                "blockedEdgeCount": 0,
-                "blockedRoadKm": 0.0,
-                "affectedArterials": [],
-                "baselineEmergencyS": None,
-                "detourEmergencyS": None,
-                "emergencyDetourDelayS": 0.0,
-                "routeSevered": False,
-            }
+        """Compute blocked road segments, km, and compound emergency detour delay."""
+        hz_blocked, hz_scales, hz_titles = self.pre_existing_hazard_closures(world_hazards)
 
-        e_arr = np.asarray(impact_east, dtype=np.float64).ravel()
-        n_arr = np.asarray(impact_north, dtype=np.float64).ravel()
-        if hazardous_mask is not None:
+        e_arr = np.asarray(impact_east, dtype=np.float64).ravel() if len(impact_east) > 0 else np.zeros(0)
+        n_arr = np.asarray(impact_north, dtype=np.float64).ravel() if len(impact_north) > 0 else np.zeros(0)
+        if hazardous_mask is not None and len(e_arr) > 0:
             hz = np.asarray(hazardous_mask, dtype=bool).ravel()
             e_arr = e_arr[hz]
             n_arr = n_arr[hz]
 
-        if len(e_arr) == 0:
+        if not self.edges or (len(e_arr) == 0 and not hz_blocked and not hz_scales):
             return {
                 "derivation": "derived/osm-road-graph-dijkstra",
                 "blockedEdgeCount": 0,
+                "debrisBlockedEdgeCount": 0,
+                "hazardBlockedEdgeCount": 0,
+                "hazardSlowedEdgeCount": 0,
                 "blockedRoadKm": 0.0,
+                "hazardBlockedRoadKm": 0.0,
                 "affectedArterials": [],
+                "activeHazardTitles": [],
                 "baselineEmergencyS": None,
+                "preIncidentHazardEmergencyS": None,
                 "detourEmergencyS": None,
                 "emergencyDetourDelayS": 0.0,
+                "compoundDetourDelayS": 0.0,
                 "routeSevered": False,
+                "compoundRouteSevered": False,
             }
 
-        # Bounding-box prefilter + fast distance check to edge midpoints
-        pad = float(block_radius_m) + 120.0
-        emin, emax = float(np.min(e_arr)) - pad, float(np.max(e_arr)) + pad
-        nmin, nmax = float(np.min(n_arr)) - pad, float(np.max(n_arr)) + pad
-        cand_idx = np.nonzero(
-            (self._edge_mid_e >= emin)
-            & (self._edge_mid_e <= emax)
-            & (self._edge_mid_n >= nmin)
-            & (self._edge_mid_n <= nmax)
-        )[0]
+        debris_blocked: set[int] = set()
+        if len(e_arr) > 0:
+            pad = float(block_radius_m) + 120.0
+            emin, emax = float(np.min(e_arr)) - pad, float(np.max(e_arr)) + pad
+            nmin, nmax = float(np.min(n_arr)) - pad, float(np.max(n_arr)) + pad
+            cand_idx = np.nonzero(
+                (self._edge_mid_e >= emin)
+                & (self._edge_mid_e <= emax)
+                & (self._edge_mid_n >= nmin)
+                & (self._edge_mid_n <= nmax)
+            )[0]
 
-        blocked: set[int] = set()
-        r2 = float(block_radius_m) ** 2
-        for ei in cand_idx:
-            ed = self.edges[int(ei)]
-            # Point-to-segment distance squared across all hazardous impacts
-            x0, y0 = ed.p0
-            x1, y1 = ed.p1
-            dx, dy = x1 - x0, y1 - y0
-            l2 = dx * dx + dy * dy
-            if l2 < 1e-6:
-                d2 = (e_arr - x0) ** 2 + (n_arr - y0) ** 2
-            else:
-                t = np.clip(((e_arr - x0) * dx + (n_arr - y0) * dy) / l2, 0.0, 1.0)
-                d2 = (e_arr - (x0 + t * dx)) ** 2 + (n_arr - (y0 + t * dy)) ** 2
-            if float(np.min(d2)) <= r2:
-                blocked.add(int(ei))
+            r2 = float(block_radius_m) ** 2
+            for ei in cand_idx:
+                ed = self.edges[int(ei)]
+                x0, y0 = ed.p0
+                x1, y1 = ed.p1
+                dx, dy = x1 - x0, y1 - y0
+                l2 = dx * dx + dy * dy
+                if l2 < 1e-6:
+                    d2 = (e_arr - x0) ** 2 + (n_arr - y0) ** 2
+                else:
+                    t = np.clip(((e_arr - x0) * dx + (n_arr - y0) * dy) / l2, 0.0, 1.0)
+                    d2 = (e_arr - (x0 + t * dx)) ** 2 + (n_arr - (y0 + t * dy)) ** 2
+                if float(np.min(d2)) <= r2:
+                    debris_blocked.add(int(ei))
 
-        blocked_km = sum(self.edges[ei].length_m for ei in blocked) / 1000.0
+        combined_blocked = debris_blocked | hz_blocked
+        debris_km = sum(self.edges[ei].length_m for ei in debris_blocked) / 1000.0
+        hazard_km = sum(self.edges[ei].length_m for ei in hz_blocked) / 1000.0
+        combined_km = sum(self.edges[ei].length_m for ei in combined_blocked) / 1000.0
+
         arterials = sorted(
             {
                 self.edges[ei].name or self.edges[ei].highway
-                for ei in blocked
+                for ei in combined_blocked
                 if self.edges[ei].highway in ("motorway", "trunk", "primary", "secondary")
             }
         )[:8]
 
-        # Emergency-response corridor test: nearest node to SW depot -> protected zone / debris centroid
-        cx = float(np.mean(e_arr))
-        cy = float(np.mean(n_arr))
+        if len(e_arr) > 0:
+            cx, cy = float(np.mean(e_arr)), float(np.mean(n_arr))
+        elif hz_blocked:
+            idx_list = list(hz_blocked)
+            cx = float(np.mean([self.edges[i].mid_e for i in idx_list]))
+            cy = float(np.mean([self.edges[i].mid_n for i in idx_list]))
+        else:
+            cx = 0.5 * (self.env.east_min + self.env.east_max)
+            cy = 0.5 * (self.env.north_min + self.env.north_max)
+
         target_e, target_n = protected_center if protected_center is not None else (cx, cy)
         span_e = self.env.east_max - self.env.east_min
         span_n = self.env.north_max - self.env.north_min
 
-        # Place emergency origin across the debris zone from the target so debris genuinely forces detours
         dir_e = cx - target_e
         dir_n = cy - target_n
         d_mag = math.hypot(dir_e, dir_n)
@@ -276,31 +371,53 @@ class RoadImpactAnalyzer:
         goal_node = self._nearest_main_node(target_e, target_n)
 
         base_s = None
+        pre_hazard_s = None
         detour_s = None
         delay_s = 0.0
+        compound_delay_s = 0.0
         severed = False
+        compound_severed = False
+
         if start_node is not None and goal_node is not None and start_node != goal_node:
             base_s = self._shortest_path_s(start_node, goal_node, set())
             if base_s is not None:
-                if blocked:
-                    detour_s = self._shortest_path_s(start_node, goal_node, blocked)
+                if hz_blocked or hz_scales:
+                    pre_hazard_s = self._shortest_path_s(start_node, goal_node, hz_blocked, hz_scales)
+                else:
+                    pre_hazard_s = base_s
+
+                if combined_blocked or hz_scales:
+                    detour_s = self._shortest_path_s(start_node, goal_node, combined_blocked, hz_scales)
                     if detour_s is None:
                         severed = True
-                        delay_s = round(max(180.0, base_s * 1.5), 1)
+                        compound_severed = True
+                        compound_delay_s = round(max(180.0, base_s * 1.5), 1)
+                        delay_s = compound_delay_s
                     else:
-                        delay_s = round(max(0.0, detour_s - base_s), 1)
+                        compound_delay_s = round(max(0.0, detour_s - base_s), 1)
+                        ref_s = pre_hazard_s if pre_hazard_s is not None else base_s
+                        delay_s = round(max(0.0, detour_s - ref_s), 1)
                 else:
                     detour_s = base_s
 
         return {
             "derivation": "derived/osm-road-graph-dijkstra",
-            "blockedEdgeCount": len(blocked),
-            "blockedRoadKm": round(blocked_km, 3),
+            "blockedEdgeCount": len(combined_blocked),
+            "debrisBlockedEdgeCount": len(debris_blocked),
+            "hazardBlockedEdgeCount": len(hz_blocked),
+            "hazardSlowedEdgeCount": len(hz_scales),
+            "blockedRoadKm": round(combined_km, 3),
+            "debrisBlockedRoadKm": round(debris_km, 3),
+            "hazardBlockedRoadKm": round(hazard_km, 3),
             "affectedArterials": arterials,
+            "activeHazardTitles": sorted(set(hz_titles))[:6],
             "baselineEmergencyS": round(base_s, 1) if base_s is not None else None,
+            "preIncidentHazardEmergencyS": round(pre_hazard_s, 1) if pre_hazard_s is not None else None,
             "detourEmergencyS": round(detour_s, 1) if detour_s is not None else None,
             "emergencyDetourDelayS": delay_s,
+            "compoundDetourDelayS": compound_delay_s,
             "routeSevered": severed,
+            "compoundRouteSevered": compound_severed,
         }
 
 

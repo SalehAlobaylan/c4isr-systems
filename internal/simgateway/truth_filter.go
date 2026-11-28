@@ -11,6 +11,7 @@ var operatorVisibleSalvoEvents = map[string]bool{
 	"interceptor_launch": true,
 	"airspace_hold_fire": true,
 	"operator_command":   true,
+	"world_context_sync": true,
 }
 
 // CanReadDebriefTruth enforces EMAD's 4-partition security boundary on the Go

@@ -24,6 +24,13 @@ import {
   type SimSetupDraft,
   type SimTacticalPresetId,
 } from './simClient'
+import { WorldContextSelector } from './WorldContextSelector'
+import {
+  DEFAULT_WORLD_CONTEXT_CONFIG,
+  mergeWorldContextOverlay,
+  type WorldContextConfig,
+  type WorldContextPreviewResponse,
+} from './worldContextClient'
 
 interface SimulationSetupPanelProps {
   activeTool: SimPlacementTool
@@ -77,6 +84,8 @@ export function SimulationSetupPanel({
   const [defaultWaypointAgl, setDefaultWaypointAgl] = useState(140)
   const [activePreset, setActivePreset] = useState<SimTacticalPresetId>('default_uav')
   const [networks, setNetworks] = useState<SharedSensorNetwork[]>([])
+  const [worldContext, setWorldContext] = useState<WorldContextConfig>(DEFAULT_WORLD_CONTEXT_CONFIG)
+  const [worldPreview, setWorldPreview] = useState<WorldContextPreviewResponse | null>(null)
   const hasFittedInitial = useRef(false)
 
   const selectedEnv = useMemo(
@@ -156,11 +165,13 @@ export function SimulationSetupPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Keep 2D MapLibre overlay synchronized with draft setup + optional completed result footprint
+  // Keep 2D MapLibre overlay synchronized with draft setup + optional completed result footprint + world context
   useEffect(() => {
     const result = showResultOverlay && activeJob?.status === 'completed' ? activeJob.resultOverlay : null
-    onOverlayChange(buildSimulationOverlay(selectedEnv, draft ?? undefined, result))
-  }, [selectedEnv, draft, activeJob, showResultOverlay, onOverlayChange])
+    onOverlayChange(
+      mergeWorldContextOverlay(buildSimulationOverlay(selectedEnv, draft ?? undefined, result), worldPreview),
+    )
+  }, [selectedEnv, draft, activeJob, showResultOverlay, worldPreview, onOverlayChange])
 
   // Register interactive map click handler whenever a placement tool is active
   useEffect(() => {
@@ -249,7 +260,7 @@ export function SimulationSetupPanel({
     }
 
     try {
-      const job = await startSimRun(draft, jobId)
+      const job = await startSimRun({ ...draft, worldContext }, jobId)
       setActiveJob(job)
       setRuns((prev) => [job, ...prev.filter((x) => x.jobId !== job.jobId)])
     } catch (e) {
@@ -498,6 +509,17 @@ export function SimulationSetupPanel({
           </>
         )}
       </div>
+
+      {draft && selectedEnv && (
+        <WorldContextSelector
+          environmentId={draft.environmentId}
+          boundsWgs84={selectedEnv.boundsWgs84}
+          value={worldContext}
+          onChange={setWorldContext}
+          onPreviewChange={setWorldPreview}
+          onNotice={onNotice}
+        />
+      )}
 
       {/* Interactive Map Placement */}
       {draft && selectedEnv && (
@@ -1015,7 +1037,13 @@ export function SimulationSetupPanel({
               onClick={() => void handleRun()}
             >
               <RadarIcon className="size-4" />
-              <span>{submitting ? 'Starting simulation…' : 'Run Simulation & Open 3D View'}</span>
+              <span>
+                {submitting
+                  ? 'Starting simulation…'
+                  : autoOpen3D
+                    ? 'Run Simulation & Open 3D View'
+                    : 'Run Simulation'}
+              </span>
               <ExternalLinkIcon className="size-3.5" />
             </button>
 

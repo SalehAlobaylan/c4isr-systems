@@ -146,6 +146,17 @@ def _jammers_sig(jammers: list[JammerSpec] | None) -> tuple[Any, ...]:
     return tuple((round(j.east, 1), round(j.north, 1), round(j.erp_ratio, 2), round(j.beam_width_deg, 1)) for j in jammers)
 
 
+def _smoke_sig(plumes: list[Any] | None) -> tuple[Any, ...]:
+    if not plumes:
+        return ()
+    out = []
+    for p in plumes:
+        c = getattr(p, "center_enu", None)
+        if c:
+            out.append((round(float(c[0]), 1), round(float(c[1]), 1), round(float(p.radius_m), 1), round(float(p.extinction_beta_km_inv), 2)))
+    return tuple(out)
+
+
 def optimize_placement(
     *,
     obs: ObstructionGrid,
@@ -158,6 +169,7 @@ def optimize_placement(
     spec: OptimizerSpec,
     include_buildings: bool,
     jammers: list[JammerSpec] | None = None,
+    smoke_plumes: list[Any] | None = None,
     cache: CandidateFloorCache | None = None,
     cache_scope: tuple[Any, ...] = (),
     extra_template: Callable[[int], SensorSpec] | None = None,
@@ -190,6 +202,7 @@ def optimize_placement(
     w_norm = weights / w_total
     coarse_step = max(obs.cell_m, grid.cell_m * 0.5)
     jam_sig = _jammers_sig(jammers)
+    smk_sig = _smoke_sig(smoke_plumes)
 
     # Precompute candidate->cell azimuth matrix only if any movable sensor is directional
     any_directional = any(s.is_directional and spec.optimize_orientation for s in movable)
@@ -209,6 +222,7 @@ def optimize_placement(
             round(spec.candidate_spacing_m or 0.0, 1),
             spec.allow_rooftops,
             jam_sig if sensor.type == "radar" else (),
+            smk_sig if sensor.type == "eo_ir" else (),
         )
         floors = cache.get(key) if cache else None
         if floors is None:
@@ -223,6 +237,7 @@ def optimize_placement(
                         radial_step_m=coarse_step,
                         azimuth_spacing_m=grid.cell_m,
                         jammers=jammers,
+                        smoke_plumes=smoke_plumes,
                         ignore_sector=True,
                     )
                     for c in candidates
@@ -283,6 +298,7 @@ def optimize_placement(
             radial_step_m=coarse_step,
             azimuth_spacing_m=grid.cell_m,
             jammers=jammers,
+            smoke_plumes=smoke_plumes,
         )
         for li, layer in enumerate(layers):
             counts[li] += (f <= np.float32(layer.agl_m)).astype(np.int32)

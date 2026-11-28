@@ -11,7 +11,9 @@ import copy
 from typing import Any
 
 
-OPERATOR_VISIBLE_SALVO_EVENTS = frozenset({"interceptor_launch", "airspace_hold_fire", "operator_command"})
+OPERATOR_VISIBLE_SALVO_EVENTS = frozenset(
+    {"interceptor_launch", "airspace_hold_fire", "operator_command", "world_context_sync"}
+)
 
 
 def filter_sim_replay(replay: dict[str, Any], *, view: str = "debrief") -> dict[str, Any]:

@@ -20,6 +20,7 @@ from typing import Any
 import numpy as np
 
 from sim_core.environment import EnvironmentModel
+from sim_core.obscuration import ray_smoke_transmittance
 from sim_core.obstruction import ObstructionGrid
 from sim_core.traffic import CivilianTrack
 
@@ -109,6 +110,7 @@ class MultiSensorNetwork:
         *,
         visibility_km: float = 10.0,
         surface_wind_mps: float = 4.0,
+        smoke_plumes: list[Any] | None = None,
         seed: int = 42,
     ) -> None:
         self.sensors = sensors
@@ -116,6 +118,7 @@ class MultiSensorNetwork:
         self.obs: ObstructionGrid = env.obstruction_grid()
         self.visibility_km = float(visibility_km)
         self.surface_wind_mps = float(surface_wind_mps)
+        self.smoke_plumes: list[Any] = list(smoke_plumes or [])
         self.rng = np.random.default_rng(seed + 4099)
         self.sensor_positions: dict[str, np.ndarray] = {}
         for s in sensors:
@@ -160,6 +163,10 @@ class MultiSensorNetwork:
                 dz = float(ep[2] - sp[2])
                 dist = math.sqrt(dx * dx + dy * dy + dz * dz)
                 eff_r = self._effective_range(s, rcs)
+                smoke_trans = 1.0
+                if s.type == "eo_ir" and self.smoke_plumes:
+                    smoke_trans = float(ray_smoke_transmittance(sp, ep, self.smoke_plumes)[0])
+                    eff_r *= max(0.22, math.sqrt(smoke_trans))
                 if dist > eff_r or dist < 30.0:
                     continue
 
@@ -180,16 +187,19 @@ class MultiSensorNetwork:
                         continue
                     los_clear += 1
 
-                # Stochastic detection probability decaying near max effective range
+                # Stochastic detection probability decaying near max effective range & smoke extinction
                 ratio = dist / max(eff_r, 1.0)
                 pd = max(0.25, 0.96 - 0.35 * (ratio ** 2))
+                if s.type == "eo_ir" and smoke_trans < 0.99:
+                    pd *= max(0.15, smoke_trans)
                 if float(self.rng.random()) > pd:
                     continue
 
                 sigma_pos = 20.0 if s.type == "radar" else (14.0 if s.type == "eo_ir" else 65.0)
                 noisy_pos = ep + self.rng.normal(0.0, sigma_pos, size=3)
                 meas_rcs = max(0.01, rcs * float(self.rng.uniform(0.78, 1.24))) if s.type == "radar" else None
-                meas_ir = float(np.clip(ir_sig + self.rng.normal(0.0, 0.09), 0.02, 1.2)) if s.type == "eo_ir" else None
+                ir_noise_sigma = 0.09 / max(0.25, smoke_trans)
+                meas_ir = float(np.clip(ir_sig + self.rng.normal(0.0, ir_noise_sigma), 0.02, 1.2)) if s.type == "eo_ir" else None
                 delay = 0.25 if s.type == "radar" else (0.15 if s.type == "eo_ir" else 0.45)
 
                 detections.append(

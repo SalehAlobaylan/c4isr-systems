@@ -253,6 +253,36 @@ def heartbeat_loop(cfg, name, feature, process, done):
             pass
 
 
+def preflight_dev(cfg, api_bin):
+    """Warn immediately on stale Go binaries or expired dev tokens before workers loop."""
+    try:
+        if api_bin.exists():
+            bin_mtime = api_bin.stat().st_mtime
+            stale_roots = [ROOT / 'internal', ROOT / 'apps' / 'c4isr-server', ROOT / 'db' / 'migrations']
+            newest = 0.0
+            for root_dir in stale_roots:
+                if not root_dir.exists():
+                    continue
+                for p in root_dir.rglob('*'):
+                    if p.suffix in ('.go', '.sql') and p.is_file():
+                        mt = p.stat().st_mtime
+                        if mt > newest:
+                            newest = mt
+            if newest > bin_mtime + 2.0:
+                print('WARN: bin/c4isr-server is older than Go sources or SQL migrations. Run task local:stop, task db:migrate, and rebuild binaries (or task local:setup) to load latest changes.', flush=True)
+    except OSError:
+        pass
+    try:
+        tok_path = CREDS / (analyst_for(cfg) + '.token')
+        if tok_path.exists():
+            request(cfg, '/api/v1/auth/me', tok_path.read_text(encoding='utf-8').strip())
+    except urllib.error.HTTPError as err:
+        if err.code in (401, 403):
+            print(f'WARN: Local credential {analyst_for(cfg)}.token is expired or rejected (HTTP {err.code}). Run: task local:stop && task local:rotate-expired', flush=True)
+    except OSError:
+        pass
+
+
 def develop(cfg):
     for port in [cfg['apiPort'], cfg['webPort']]:
         if not port_free(port):
@@ -277,8 +307,10 @@ def develop(cfg):
         if feature:
             threading.Thread(target=heartbeat_loop,args=(cfg,name,feature,record,done),daemon=True).start()
     try:
-        api = spawn([ROOT / 'bin' / ('c4isr-server' + EXE)], env, 'api'); processes.append(api)
+        api_bin = ROOT / 'bin' / ('c4isr-server' + EXE)
+        api = spawn([api_bin], env, 'api'); processes.append(api)
         wait_api(cfg, api)
+        preflight_dev(cfg, api_bin)
         specs = [('worker-imagery', 'emad-imagery', 'imagery')]
         if product_profile(cfg) == 'historical-full': specs += [('worker-assets', 'emad-assets', 'assets'), ('worker-recordings', 'emad-recordings', 'recordings')]
         for name, app, feature in specs:

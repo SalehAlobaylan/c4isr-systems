@@ -1225,11 +1225,11 @@
     margin: 3px 6px;
   }
 
-  /* Bottom-Center Non-Colliding Map Notice Toast */
+  /* Bottom-Center Non-Colliding Map Notice Toast (clears MapLibre attribution bar) */
   .map-toast {
     position: absolute;
     left: 50%;
-    bottom: 12px;
+    bottom: 44px;
     transform: translateX(-50%);
     max-width: min(560px, calc(100% - 32px));
     padding: 7px 12px;

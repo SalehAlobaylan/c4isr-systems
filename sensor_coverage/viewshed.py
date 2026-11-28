@@ -19,7 +19,11 @@ from __future__ import annotations
 
 import math
 
+from typing import Any
+
 import numpy as np
+
+from sim_core.obscuration import azimuth_smoke_range_scale
 
 from .contracts import JammerSpec, SensorSpec, curvature_drop_m, jammer_range_scale, sector_mask
 from .grid import AnalysisGrid, ObstructionGrid
@@ -43,12 +47,13 @@ def floor_agl_map(
     radial_step_m: float | None = None,
     azimuth_spacing_m: float | None = None,
     jammers: list[JammerSpec] | None = None,
+    smoke_plumes: list[Any] | None = None,
     ignore_sector: bool = False,
 ) -> np.ndarray:
     """Lowest detectable target altitude above ground (m AGL) for every analysis cell.
 
-    Cells outside effective (possibly jammed) range, outside the sensor sector,
-    or outside the verified environment are ``inf`` (never detectable).
+    Cells outside effective (possibly jammed or smoke-attenuated) range, outside
+    the sensor sector, or outside the verified environment are ``inf``.
     """
     _, s_up = sensor_site_up(obs, sensor)
     dx = grid.east - sensor.east
@@ -58,6 +63,9 @@ def floor_agl_map(
 
     if jammers and sensor.type == "radar":
         eff_range = range_m * jammer_range_scale(sensor, az, jammers)
+        in_range = dist <= eff_range
+    elif smoke_plumes and sensor.type == "eo_ir":
+        eff_range = range_m * azimuth_smoke_range_scale(sensor.east, sensor.north, s_up, az, range_m, smoke_plumes)
         in_range = dist <= eff_range
     else:
         in_range = dist <= range_m

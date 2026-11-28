@@ -3,11 +3,13 @@
 Driven tick-by-tick (``dt = 0.25 s``) by Go's ``SessionCoordinator`` virtual clock
 or directly via the Python hub. Enforces strict EMAD 4-partition isolation:
 - ``step()`` emits **ONLY** ``EXERCISE_OBSERVATION`` fused tracks, own-force
-  battery magazines/interceptors, frozen civilian corridors, and operator-visible
-  events — never sealed ``EXERCISE_TRUTH`` threat trajectories or decoy identities.
-- Accepts deterministic mid-run operator commands:
+  battery magazines/interceptors, civil air/sea traffic (with honest reception
+  gaps), public hazard context, and operator-visible events — never sealed
+  ``EXERCISE_TRUTH`` threat trajectories or decoy identities.
+- Accepts deterministic mid-run operator commands AND live LVC world updates:
   ``SET_POLICY``, ``HOLD_FIRE_ZONE``, ``CLEAR_HOLD_FIRE``, ``ENGAGE_TRACK``,
-  ``PRIORITIZE_TRACK``, ``TOGGLE_SENSOR``, ``TOGGLE_BATTERY``.
+  ``PRIORITIZE_TRACK``, ``TOGGLE_SENSOR``, ``TOGGLE_BATTERY``,
+  ``SYNC_WORLD_CONTEXT``.
 """
 from __future__ import annotations
 
@@ -21,7 +23,13 @@ import numpy as np
 
 from sim_core.atmosphere import AtmosphereModel
 from sim_core.environment import EnvironmentModel
-from sim_core.traffic import CivilianTrack, check_airspace_deconfliction, load_frozen_traffic
+from sim_core.traffic import (
+    CivilianTrack,
+    check_airspace_deconfliction,
+    tracks_from_world_context,
+    upsert_live_tracks,
+)
+from sim_core.world_context import WorldContextBundle
 
 from .contracts import BATTERY_TIER_SPECS, SCOPE_EXERCISE_OBSERVATION, SalvoScenarioSpec
 from .engine import _InterceptorFlight, _match_track_to_truth
@@ -31,7 +39,7 @@ from .wta import BatteryRuntime, choose_assignments, load_ai_wta_model
 
 
 class SalvoStepSession:
-    """Single deterministic live interactive salvo session."""
+    """Single deterministic live interactive salvo session with Live LVC world streaming."""
 
     def __init__(
         self,
@@ -42,6 +50,7 @@ class SalvoStepSession:
         atm: AtmosphereModel,
         policy: str = "combinatorial_wta",
         surrogate: Any = None,
+        world_context: WorldContextBundle | None = None,
     ) -> None:
         self.session_id = session_id
         self.spec = spec
@@ -51,6 +60,25 @@ class SalvoStepSession:
         self.surrogate = surrogate
         self.ai_weights = load_ai_wta_model() if self.policy == "ai_policy" else None
         self.rng_pk = np.random.default_rng(spec.seed + 77713)
+
+        self.world_context: WorldContextBundle = world_context or WorldContextBundle.synthetic_default(
+            environment_id=spec.environment_id
+        )
+        self.world_hazards = self.world_context.hazards if self.world_context.enable_hazards else []
+        self.smoke_plumes = self.world_context.smoke_plumes()
+        self.world_context_ledger: list[dict[str, Any]] = [
+            {
+                "seq": 1,
+                "tick": 0,
+                "virtualTimeS": 0.0,
+                "contextSha256": self.world_context.context_sha256,
+                "mode": self.world_context.mode,
+                "provenance": self.world_context.provenance_summary(
+                    atmosphere_origin=atm.metadata().get("derivedOrigin")
+                ),
+            }
+        ]
+        self.world_update_count = 1
 
         self.dt_s = float(spec.dt_s)
         self.n_steps = int(math.ceil(spec.duration_s / self.dt_s)) + 1
@@ -66,27 +94,32 @@ class SalvoStepSession:
         self.operator_events: list[dict[str, Any]] = []
         self.final_run_id: str | None = None
 
-        # Sealed EXERCISE_TRUTH raid + frozen civilian airliners
+        # Sealed EXERCISE_TRUTH raid + civil air/sea traffic
         self.raid_truth: list[ThreatTruth] = build_raid_truth(
             spec.threats, spec.assets, env, dt_s=spec.dt_s, duration_s=spec.duration_s
         )
         self.truth_by_id = {th.id: th for th in self.raid_truth}
         self.alive_threats: dict[str, ThreatTruth] = dict(self.truth_by_id)
         self.asset_by_id = {a.id: a for a in spec.assets}
-        self.civilian_tracks: list[CivilianTrack] = (
-            load_frozen_traffic(env, duration_s=spec.duration_s, seed=spec.seed)
-            if spec.enable_civilian_traffic
-            else []
-        )
+        if spec.enable_civilian_traffic:
+            self.civilian_tracks, self._obs_traffic_n, self._syn_traffic_n = tracks_from_world_context(
+                env, self.world_context, duration_s=spec.duration_s, seed=spec.seed
+            )
+        else:
+            self.civilian_tracks, self._obs_traffic_n, self._syn_traffic_n = [], 0, 0
 
         # Multi-sensor network & observation-only fusion engine
         prof = atm.profile_summary(0.0, 0.0)
         surf_wind = float(prof[0]["speedMps"]) if prof else 4.0
+        eff_vis = atm.effective_visibility_km(spec.visibility_km) if (
+            self.world_context.enable_weather and self.world_context.weather and self.world_context.weather.has_observed_visibility
+        ) else spec.visibility_km
         self.sensor_net = MultiSensorNetwork(
             spec.sensors,
             env,
-            visibility_km=spec.visibility_km,
+            visibility_km=eff_vis,
             surface_wind_mps=surf_wind,
+            smoke_plumes=self.smoke_plumes,
             seed=spec.seed,
         )
         self.fusion = MultiTrackFusionEngine(env)
@@ -115,9 +148,67 @@ class SalvoStepSession:
         self.kills_total = 0
         self._lock = threading.Lock()
 
+    def _sync_world_context(self, payload: dict[str, Any]) -> None:
+        raw_bundle = payload.get("worldContextBundle") or payload
+        if not isinstance(raw_bundle, dict):
+            return
+        bundle = WorldContextBundle.from_payload(raw_bundle, self.env, environment_id=self.spec.environment_id)
+        self.world_context = bundle
+        self.world_update_count += 1
+
+        if self.spec.enable_civilian_traffic and bundle.enable_traffic:
+            self.civilian_tracks = upsert_live_tracks(self.civilian_tracks, bundle, t_s=self.virtual_time_s)
+            self._obs_traffic_n = sum(1 for tr in self.civilian_tracks if tr.epistemic_origin == "observed_public_evidence")
+            self._syn_traffic_n = len(self.civilian_tracks) - self._obs_traffic_n
+
+        if bundle.enable_weather and bundle.weather is not None:
+            self.atm = self.atm.with_metar_weather(bundle.weather)
+            prof = self.atm.profile_summary(0.0, 0.0)
+            if prof:
+                self.sensor_net.surface_wind_mps = float(prof[0]["speedMps"])
+            if bundle.weather.has_observed_visibility:
+                self.sensor_net.visibility_km = self.atm.effective_visibility_km(self.spec.visibility_km)
+
+        if bundle.enable_hazards:
+            self.world_hazards = list(bundle.hazards)
+            self.smoke_plumes = bundle.smoke_plumes()
+            self.sensor_net.smoke_plumes = self.smoke_plumes
+
+        prov = bundle.provenance_summary(
+            effective_traffic_observed=self._obs_traffic_n,
+            effective_traffic_synthetic=self._syn_traffic_n,
+            atmosphere_origin=self.atm.metadata().get("derivedOrigin"),
+        )
+        self.world_context_ledger.append(
+            {
+                "seq": len(self.world_context_ledger) + 1,
+                "tick": self.tick,
+                "virtualTimeS": round(self.virtual_time_s, 2),
+                "contextSha256": bundle.context_sha256,
+                "mode": bundle.mode,
+                "provenance": prov,
+            }
+        )
+        self.operator_events.append(
+            {
+                "tS": round(self.virtual_time_s, 2),
+                "kind": "world_context_sync",
+                "mode": bundle.mode,
+                "observedTraffic": self._obs_traffic_n,
+                "visibilityKm": self.sensor_net.visibility_km,
+                "smokePlumes": len(self.smoke_plumes),
+                "hazards": len(self.world_hazards),
+            }
+        )
+
     def _apply_command(self, cmd: dict[str, Any]) -> None:
         kind = str(cmd.get("kind") or "").upper()
         payload = cmd.get("payload") or {}
+
+        if kind == "SYNC_WORLD_CONTEXT":
+            self._sync_world_context(payload)
+            return
+
         rec = {
             "tS": round(self.virtual_time_s, 2),
             "tick": self.tick,
@@ -240,7 +331,6 @@ class SalvoStepSession:
                 }
             )
             return
-        # Pick cheapest ready battery in range
         candidates = []
         for batt in self.batteries:
             if batt.id in self.disabled_batteries or not batt.is_ready(t_s):
@@ -272,7 +362,7 @@ class SalvoStepSession:
                 if th.lethal:
                     self.leakers_lethal += 1
 
-        # 2. Multi-sensor scan every 0.5 s (respecting live disabled_sensors!)
+        # 2. Multi-sensor scan every 0.5 s (respecting disabled sensors, smoke plumes & reception gaps!)
         if self.tick % max(1, int(round(0.5 / self.dt_s))) == 0:
             airborne_entities: list[dict[str, Any]] = []
             for th in self.alive_threats.values():
@@ -283,13 +373,14 @@ class SalvoStepSession:
                     )
             for ct in self.civilian_tracks:
                 if ct.kind == "civilian_airliner":
+                    coop = ct.iff_cooperative_at(t_s)
                     airborne_entities.append(
                         {
                             "pos": ct.position_at(t_s),
                             "rcs_m2": 18.0,
                             "ir_signature": 0.75,
-                            "iff_cooperative": ct.iff_cooperative,
-                            "squawk": ct.squawk,
+                            "iff_cooperative": coop,
+                            "squawk": ct.squawk if coop else None,
                         }
                     )
             if airborne_entities:
@@ -441,17 +532,23 @@ class SalvoStepSession:
             for f in self.interceptors
             if f.active
         ]
-        civil_out = [
-            {
-                "id": ct.id,
-                "callsign": ct.callsign,
-                "kind": ct.kind,
-                "enu": [round(float(v), 1) for v in ct.position_at(t_s)],
-                "safetyRadiusM": ct.safety_radius_m,
-                "safetyHalfHeightM": ct.safety_half_height_m,
-            }
-            for ct in self.civilian_tracks
-        ]
+        civil_out = []
+        for ct in self.civilian_tracks:
+            in_gap, _, gap_reason = ct.gap_state_at(t_s)
+            civil_out.append(
+                {
+                    "id": ct.id,
+                    "callsign": ct.callsign,
+                    "kind": ct.kind,
+                    "epistemicOrigin": ct.epistemic_origin,
+                    "enu": [round(float(v), 1) for v in ct.position_at(t_s)],
+                    "safetyRadiusM": ct.safety_radius_m,
+                    "safetyHalfHeightM": ct.safety_half_height_m,
+                    "inGap": in_gap,
+                    "gapReason": gap_reason or None,
+                    "uncertaintyM": round(ct.gap_uncertainty_m(t_s), 1) if in_gap else 0.0,
+                }
+            )
         return {
             "scope": SCOPE_EXERCISE_OBSERVATION,
             "tracks": tracks_out,
@@ -459,6 +556,13 @@ class SalvoStepSession:
             "sensors": sensors_out,
             "activeInterceptors": active_ints,
             "civilianTraffic": civil_out,
+            "hazards": [h.to_dict() for h in self.world_hazards],
+            "worldContext": self.world_context.provenance_summary(
+                effective_traffic_observed=self._obs_traffic_n,
+                effective_traffic_synthetic=self._syn_traffic_n,
+                atmosphere_origin=self.atm.metadata().get("derivedOrigin"),
+            ),
+            "worldLedgerCount": len(self.world_context_ledger),
             "recentEvents": self.operator_events[-16:],
         }
 
@@ -492,6 +596,8 @@ class SalvoStepSession:
             "policy": self.policy,
             "holdFire": self.hold_fire,
             "viewScope": SCOPE_EXERCISE_OBSERVATION,
+            "worldMode": self.world_context.mode,
+            "worldLedgerCount": len(self.world_context_ledger),
             "observation": self.observation_snapshot(),
             "finalRunId": self.final_run_id,
         }
@@ -512,6 +618,7 @@ class SalvoSessionManager:
         atm: AtmosphereModel,
         policy: str = "combinatorial_wta",
         surrogate: Any = None,
+        world_context: WorldContextBundle | None = None,
     ) -> SalvoStepSession:
         sid = "sess_" + secrets.token_hex(6)
         sess = SalvoStepSession(
@@ -521,9 +628,9 @@ class SalvoSessionManager:
             atm=atm,
             policy=policy,
             surrogate=surrogate,
+            world_context=world_context,
         )
         with self._lock:
-            # Cap live sessions in memory to 12 to prevent unbounded growth
             if len(self._sessions) >= 12:
                 oldest = next(iter(self._sessions))
                 self._sessions.pop(oldest, None)
