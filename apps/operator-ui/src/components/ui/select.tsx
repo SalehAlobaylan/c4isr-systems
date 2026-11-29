@@ -1,4 +1,4 @@
-import { Select as BaseSelect } from '@base-ui-components/react/select'
+import { Select as BaseSelect } from '@base-ui/react/select'
 
 import { CheckIcon, ChevronDownIcon } from '@/components/icons'
 import { cn } from '@/lib/utils'

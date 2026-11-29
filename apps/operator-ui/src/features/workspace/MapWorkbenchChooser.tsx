@@ -1,6 +1,6 @@
 import {useWorkspace} from '@/lib/workspaceContext'
 import {ChoiceBrowser,type NavigationChoice} from '@/components/navigation/ChoiceBrowser'
-import {Select} from '@base-ui-components/react/select'
+import {Select} from '@base-ui/react/select'
 import {ActivityIcon,CheckIcon,ChevronDownIcon,LayersIcon,MapIcon,RadarIcon,SearchIcon,ShieldAlertIcon} from '@/components/icons'
 import {toolNames,toolPermissions,type MapTool} from './WorkbenchContext'
 

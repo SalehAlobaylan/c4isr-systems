@@ -10549,8 +10549,11 @@ export interface components {
                 activation: string;
                 /** Format: date-time */
                 cutoff: string;
+                /** Format: date-time */
+                baselineCutoff?: string;
                 /** @enum {string} */
                 versionCoverage: "versions-in-supplied-response";
+                baselineVersionIds?: string[];
                 products: {
                     productId: number;
                     /** @enum {string} */
@@ -11970,6 +11973,7 @@ export interface operations {
                 inputSha256: string;
                 activation: string;
                 knownAt: string;
+                baselineKnownAt?: string;
             };
             header?: never;
             path: {

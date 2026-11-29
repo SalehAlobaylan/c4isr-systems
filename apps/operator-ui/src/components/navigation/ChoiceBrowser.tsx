@@ -1,4 +1,4 @@
-import {Dialog} from '@base-ui-components/react/dialog'
+import {Dialog} from '@base-ui/react/dialog'
 import {useEffect,useLayoutEffect,useRef,useState,type ReactNode} from 'react'
 import {CheckIcon,ChevronDownIcon,SearchIcon,XIcon} from '@/components/icons'
 

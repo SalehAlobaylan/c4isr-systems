@@ -547,3 +547,421 @@ for (const size of [{width:390,height:844},{width:740,height:360}]) {
     }
   })
 }
+
+const floodProductsFixture = [
+  {
+    productId: 1060, areaNumber: 1, areaName: 'Dresden', type: 'DEL' as const,
+    versionId: 'v1', versionNumber: 1, deliveredAt: '2024-09-20T10:00:00Z', monitoringNumber: 0,
+    sourceImages: [{sourceImageId: 'img-1', sensor: 'Sentinel-1', acquisitionAt: '2024-09-20T06:00:00Z'}],
+  },
+  {
+    productId: 1061, areaNumber: 1, areaName: 'Dresden', type: 'DEL' as const,
+    versionId: 'v2', versionNumber: 2, deliveredAt: '2024-09-20T13:13:21Z', monitoringNumber: 0,
+    sourceImages: [{sourceImageId: 'img-2', sensor: 'Radar', acquisitionAt: null}],
+  },
+  {
+    productId: 1062, areaNumber: 2, areaName: 'وادي حنيفة — Sector 4B', type: 'GRA' as const,
+    versionId: 'v3', versionNumber: 1, deliveredAt: '2024-09-20T16:45:00Z', monitoringNumber: 1,
+    sourceImages: [{sourceImageId: 'img-3', sensor: 'SPOT-7', acquisitionAt: '2024-09-20T14:30:00Z'}],
+  },
+]
+
+test('flood two-cutoff comparison verifies exact boundary, equal cutoffs, empty result, UTC validation, Base UI slider, keyboard navigation, and Arabic bidi labels', async ({page}, info) => {
+  test.skip(info.project.name !== 'no-token', 'One browser comparison workflow')
+  await mockOperationalWorkflow(page)
+  const session = mockSession({'x-emad-partition': 'PUBLIC_EVIDENCE', 'x-emad-run-id': ''})
+  await page.route('**/api/v1/auth/me', route => json(route, {
+    ...session, productProfile: 'map', permissions: [...session.permissions, 'environments.read'],
+  }))
+  await page.route('**/api/v1/environment-profiles', route => json(route, [{id: 'fixture-profile'}]))
+  const manifest = {profileId: 'fixture-profile', members: [], quality: {physicalAccuracy: 'UNKNOWN', unsupported: []}}
+  const release = {
+    id: 'georelease_' + '3'.repeat(26), name: 'Flood comparison release', state: 'RELEASED',
+    manifestSha256: 'c'.repeat(64), createdAt: '2026-11-20T10:00:00Z',
+  }
+  await page.route('**/api/v1/environment-releases', route => json(route, {items: [release]}))
+  await page.route(`**/api/v1/environment-releases/${release.id}`, route => json(route, {...release, manifest}))
+
+  const common = {
+    releaseId: release.id, manifestSha256: release.manifestSha256, inputSha256: 'd'.repeat(64),
+    sourceId: 'cems-rapid', admissionId: 'adm-original', currentAdmissionId: 'adm-current',
+    productVersion: 'emergency-response-v1', attribution: 'Copernicus EMS Rapid Mapping',
+  }
+
+  let requestCount = 0
+  const recordedQueries: Array<{knownAt: string | null; baselineKnownAt: string | null}> = []
+  await page.route(`**/api/v1/environment-releases/${release.id}/flood-mapping?*`, route => {
+    requestCount++
+    const params = new URL(route.request().url()).searchParams
+    const knownAt = params.get('knownAt')
+    const baselineKnownAt = params.get('baselineKnownAt')
+    recordedQueries.push({knownAt, baselineKnownAt})
+    const cutoffBMs = Date.parse(knownAt!)
+    const products = floodProductsFixture.filter(p => Date.parse(p.deliveredAt) <= cutoffBMs)
+    const floodMapping: Record<string, unknown> = {
+      activation: 'EMSR761',
+      cutoff: new Date(cutoffBMs).toISOString().replace(/\.000Z$/, 'Z'),
+      versionCoverage: 'versions-in-supplied-response',
+      products,
+    }
+    if (baselineKnownAt) {
+      const cutoffAMs = Date.parse(baselineKnownAt)
+      floodMapping.baselineCutoff = new Date(cutoffAMs).toISOString().replace(/\.000Z$/, 'Z')
+      floodMapping.baselineVersionIds = products
+        .filter(p => Date.parse(p.deliveredAt) <= cutoffAMs)
+        .map(p => p.versionId)
+    }
+    return json(route, {...common, floodMapping})
+  })
+
+  await page.goto('/map?' + new URLSearchParams({tool: 'environments', scope: JSON.stringify(scope)}))
+  const panel = page.getByRole('region', {name: 'Environment Library'})
+  await panel.getByLabel('Available releases').selectOption(release.id)
+  await expect(panel.getByRole('heading', {name: release.name})).toBeVisible()
+
+  const flood = panel.getByText('Copernicus flood mapping', {exact: true}).locator('..')
+  await flood.getByText('Copernicus flood mapping', {exact: true}).click()
+  await flood.getByLabel('Source ID', {exact: true}).fill(common.sourceId)
+  await flood.getByLabel('Reviewed admission ID').fill(common.admissionId)
+  await flood.getByLabel('Reviewed file SHA-256').fill(common.inputSha256)
+  await flood.getByLabel('Public activation code').fill('emsr761')
+  await flood.getByLabel('Activation JSON').setInputFiles({
+    name: 'emsr761.json', mimeType: 'application/json', buffer: Buffer.from('{"count":1}'),
+  })
+
+  // Single-cutoff calendar validation preserves focus and sends zero requests.
+  const singleCutoffInput = flood.getByLabel('Delivery cutoff in UTC')
+  await singleCutoffInput.fill('2024-02-30T10:00Z')
+  await flood.getByRole('button', {name: 'Review evidence'}).click()
+  expect(requestCount).toBe(0)
+  await expect(singleCutoffInput).toHaveAttribute('aria-invalid', 'true')
+  await expect(singleCutoffInput).toBeFocused()
+  await expect(flood.getByRole('alert')).toContainText(/valid calendar date/)
+
+  // Switch to two-cutoff comparison while reusing the selected file & metadata in memory.
+  await flood.getByRole('button', {name: 'Compare two cutoffs'}).click()
+  await expect(flood.getByText(/Retained in session:.*emsr761\.json/)).toBeVisible()
+
+  const cutoffA = flood.getByLabel('Cutoff A (earlier baseline)')
+  const cutoffB = flood.getByLabel('Cutoff B (later cutoff)')
+  const compareButton = flood.getByRole('button', {name: 'Compare cutoffs'})
+
+  // Invalid calendar date (Feb 30) and future date rejected cleanly with zero network requests.
+  await cutoffA.fill('2024-02-30T10:00')
+  await cutoffB.fill('2024-09-20T13:13:21Z')
+  await compareButton.click()
+  expect(requestCount).toBe(0)
+  await expect(cutoffA).toHaveAttribute('aria-invalid', 'true')
+  await expect(cutoffA).toBeFocused()
+  await expect(flood.getByRole('alert')).toContainText(/valid calendar date/)
+
+  await cutoffA.fill('2099-01-01T00:00Z')
+  await compareButton.click()
+  expect(requestCount).toBe(0)
+  await expect(cutoffA).toBeFocused()
+  await expect(flood.getByRole('alert')).toContainText(/at or before the current UTC time/)
+
+  // Invalid order (A > B) rejected cleanly with zero network requests and focus on invalid input.
+  await cutoffA.fill('2024-09-20T14:00:00Z')
+  await cutoffB.fill('2024-09-20T13:00:00Z')
+  await compareButton.click()
+  expect(requestCount).toBe(0)
+  await expect(cutoffB).toHaveAttribute('aria-invalid', 'true')
+  await expect(cutoffB).toBeFocused()
+  await expect(flood.getByRole('alert')).toContainText(/must be at or after Cutoff A/)
+
+  // Exact delivery instant: A 1s before v2 (offset-free UTC), B at exact v2 delivery (with +03:00 offset).
+  await cutoffA.fill('2024-09-20T13:13:20')
+  await cutoffB.fill('2024-09-20T16:13:21+03:00')
+  expect(requestCount).toBe(0)
+  await compareButton.click()
+  expect(requestCount).toBe(1)
+  expect(recordedQueries[0]).toEqual({
+    baselineKnownAt: '2024-09-20T13:13:20.000Z',
+    knownAt: '2024-09-20T13:13:21.000Z',
+  })
+
+  const results = flood.getByRole('region', {name: 'Flood cutoff comparison results'})
+  await expect(results.getByRole('status')).toContainText(
+    'EMSR761 · 1 present at both cutoffs (by 2024-09-20 13:13:20 UTC), 1 delivered between cutoffs (by 2024-09-20 13:13:21 UTC).',
+  )
+  const bothList = results.getByRole('list', {name: 'Present at both cutoffs'})
+  const betweenList = results.getByRole('list', {name: 'Delivered between cutoffs'})
+  await expect(bothList.getByText(/Dresden · Delineation · version 1/)).toBeVisible()
+  await expect(betweenList.getByText(/Dresden · Delineation · version 2/)).toBeVisible()
+
+  // Separate provenance disclosure shows hashes, attribution, and original vs current admission IDs.
+  await results.getByText('Source and release evidence', {exact: true}).click()
+  await expect(results.getByText(/Copernicus EMS Rapid Mapping · emergency-response-v1/)).toBeVisible()
+  await expect(results.getByText(common.inputSha256)).toBeVisible()
+  await expect(results.getByText(common.manifestSha256)).toBeVisible()
+  await expect(results.getByText(/Original admission adm-original · Current admission adm-current/)).toBeVisible()
+
+  // Editing draft Cutoff B makes zero requests and preserves applied cutoff labels.
+  await cutoffB.fill('2024-09-20T17:00:00Z')
+  expect(requestCount).toBe(1)
+  await expect(results.getByText(/Draft cutoffs modified/)).toBeVisible()
+  await expect(results.getByRole('status')).toContainText('2024-09-20 13:13:21 UTC')
+
+  // Apply Cutoff B = 17:00Z to include mixed-direction/Arabic Grading row (v3).
+  await compareButton.click()
+  expect(requestCount).toBe(2)
+  await expect(betweenList.locator('bdi[dir="auto"]', {hasText: 'وادي حنيفة — Sector 4B'})).toBeVisible()
+  await expect(betweenList.getByText(/Grading · version 1/)).toBeVisible()
+
+  // Keyboard navigation across ordered comparison summaries (ArrowDown/ArrowUp/Home/End + Enter).
+  const v1Summary = results.locator('summary[data-flood-version-id="v1"]')
+  const v2Summary = results.locator('summary[data-flood-version-id="v2"]')
+  const v3Summary = results.locator('summary[data-flood-version-id="v3"]')
+  await v1Summary.focus()
+  await expect(v1Summary).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await expect(v2Summary).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await expect(v3Summary).toBeFocused()
+  await page.keyboard.press('Home')
+  await expect(v1Summary).toBeFocused()
+  await page.keyboard.press('End')
+  await expect(v3Summary).toBeFocused()
+  await page.keyboard.press('ArrowUp')
+  await expect(v2Summary).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  await expect(results.getByText(/SPOT-7 · 2024-09-20 14:30:00 UTC/)).toBeVisible()
+
+  // Base UI Slider steps across returned delivery timestamps locally with ZERO network calls.
+  const slider = flood.getByRole('slider', {name: 'Draft cutoff from reviewed delivery times'})
+  await expect(slider).toBeVisible()
+  await expect(slider).toHaveAttribute('aria-valuetext', /\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/)
+
+  // Target Cutoff B -> step to index 1 (2024-09-20T13:13:21Z) using keyboard on slider.
+  await flood.getByRole('button', {name: 'Target Cutoff B'}).click()
+  await slider.focus()
+  await page.keyboard.press('Home')
+  await page.keyboard.press('ArrowRight')
+  await expect(slider).toHaveAttribute('aria-valuetext', '2024-09-20 13:13:21 UTC')
+  await expect(cutoffB).toHaveValue('2024-09-20T13:13:21Z')
+  expect(requestCount).toBe(2)
+
+  // Target Cutoff A -> step to index 1 (2024-09-20T13:13:21Z) for equal cutoffs A == B.
+  await flood.getByRole('button', {name: 'Target Cutoff A'}).click()
+  await slider.focus()
+  await page.keyboard.press('End')
+  await expect(cutoffA).toHaveValue('2024-09-20T16:45:00Z')
+  await page.keyboard.press('ArrowLeft')
+  await expect(cutoffA).toHaveValue('2024-09-20T13:13:21Z')
+  expect(requestCount).toBe(2)
+
+  // Equal cutoffs (A == B) triggers exactly 1 request on Compare.
+  await compareButton.click()
+  expect(requestCount).toBe(3)
+  expect(recordedQueries[2]).toEqual({
+    baselineKnownAt: '2024-09-20T13:13:21.000Z',
+    knownAt: '2024-09-20T13:13:21.000Z',
+  })
+  await expect(results.getByRole('status')).toContainText(
+    'EMSR761 · 2 present at both cutoffs (by 2024-09-20 13:13:21 UTC), 0 delivered between cutoffs (by 2024-09-20 13:13:21 UTC).',
+  )
+  await expect(results.getByText('No additional versions were delivered between Cutoff A and Cutoff B.')).toBeVisible()
+
+  // Valid empty result shows explicit empty message.
+  await cutoffA.fill('2024-09-20T09:00:00Z')
+  await cutoffB.fill('2024-09-20T09:30:00Z')
+  await compareButton.click()
+  expect(requestCount).toBe(4)
+  await expect(results.getByText('No delivered versions from this file by the selected cutoff.')).toBeVisible()
+})
+
+test('flood two-cutoff comparison recovers focus, ignores superseded responses, rejects bad provenance or baselines, and resets on release switch', async ({page}, info) => {
+  test.skip(info.project.name !== 'no-token', 'One lifecycle and error-handling check')
+  await mockOperationalWorkflow(page)
+  const session = mockSession({'x-emad-partition': 'PUBLIC_EVIDENCE', 'x-emad-run-id': ''})
+  await page.route('**/api/v1/auth/me', route => json(route, {
+    ...session, productProfile: 'map', permissions: [...session.permissions, 'environments.read'],
+  }))
+  await page.route('**/api/v1/environment-profiles', route => json(route, [{id: 'fixture-profile'}]))
+  const manifest = {profileId: 'fixture-profile', members: [], quality: {physicalAccuracy: 'UNKNOWN', unsupported: []}}
+  const firstRelease = {
+    id: 'georelease_' + '4'.repeat(26), name: 'Flood release one', state: 'RELEASED',
+    manifestSha256: 'e'.repeat(64), createdAt: '2026-11-20T10:00:00Z',
+  }
+  const secondRelease = {
+    id: 'georelease_' + '5'.repeat(26), name: 'Flood release two', state: 'RELEASED',
+    manifestSha256: 'f'.repeat(64), createdAt: '2026-11-21T10:00:00Z',
+  }
+  await page.route('**/api/v1/environment-releases', route => json(route, {items: [firstRelease, secondRelease]}))
+  for (const rel of [firstRelease, secondRelease]) {
+    await page.route(`**/api/v1/environment-releases/${rel.id}`, route => json(route, {...rel, manifest}))
+  }
+
+  const common = {
+    releaseId: firstRelease.id, manifestSha256: firstRelease.manifestSha256, inputSha256: 'a'.repeat(64),
+    sourceId: 'cems-rapid', admissionId: 'adm-1', currentAdmissionId: 'adm-2',
+    productVersion: 'emergency-response-v1', attribution: 'Copernicus EMS Rapid Mapping',
+  }
+
+  type ResponseMode = 'normal' | 'mismatch-manifest' | 'inconsistent-baseline' | 'server-error' | 'defer-next'
+  let mode: ResponseMode = 'normal'
+  let releaseDeferred: (() => void) | null = null
+
+  await page.route(`**/api/v1/environment-releases/${firstRelease.id}/flood-mapping?*`, async route => {
+    const params = new URL(route.request().url()).searchParams
+    const knownAt = params.get('knownAt')!
+    const baselineKnownAt = params.get('baselineKnownAt')!
+    const cutoffBMs = Date.parse(knownAt)
+    const cutoffAMs = Date.parse(baselineKnownAt)
+    const products = floodProductsFixture.filter(p => Date.parse(p.deliveredAt) <= cutoffBMs)
+    const baselineVersionIds = products
+      .filter(p => Date.parse(p.deliveredAt) <= cutoffAMs)
+      .map(p => p.versionId)
+
+    const buildPayload = (overrides?: Record<string, unknown>, mappingOverrides?: Record<string, unknown>) => ({
+      ...common,
+      ...overrides,
+      floodMapping: {
+        activation: 'EMSR761',
+        cutoff: new Date(cutoffBMs).toISOString().replace(/\.000Z$/, 'Z'),
+        baselineCutoff: new Date(cutoffAMs).toISOString().replace(/\.000Z$/, 'Z'),
+        versionCoverage: 'versions-in-supplied-response',
+        baselineVersionIds,
+        products,
+        ...mappingOverrides,
+      },
+    })
+
+    const currentMode = mode
+    if (currentMode === 'defer-next') {
+      mode = 'normal'
+      await new Promise<void>(resolve => {
+        releaseDeferred = resolve
+      })
+      try {
+        await json(route, buildPayload())
+      } catch {
+        // Request may have been aborted by a superseding submission.
+      }
+      return
+    }
+    if (currentMode === 'mismatch-manifest') {
+      mode = 'normal'
+      await json(route, buildPayload({manifestSha256: '9'.repeat(64)}))
+      return
+    }
+    if (currentMode === 'inconsistent-baseline') {
+      mode = 'normal'
+      await json(route, buildPayload({}, {baselineVersionIds: ['v-ghost']}))
+      return
+    }
+    if (currentMode === 'server-error') {
+      mode = 'normal'
+      await json(route, {error: {code: 'policy_denied', message: 'Source policy expired for review.'}}, 400)
+      return
+    }
+    await json(route, buildPayload())
+  })
+
+  await page.goto('/map?' + new URLSearchParams({tool: 'environments', scope: JSON.stringify(scope)}))
+  const panel = page.getByRole('region', {name: 'Environment Library'})
+  const releasesSelect = panel.getByLabel('Available releases')
+  await releasesSelect.selectOption(firstRelease.id)
+  await expect(panel.getByRole('heading', {name: firstRelease.name})).toBeVisible()
+
+  const flood = panel.getByText('Copernicus flood mapping', {exact: true}).locator('..')
+  await flood.getByText('Copernicus flood mapping', {exact: true}).click()
+  await flood.getByLabel('Source ID', {exact: true}).fill(common.sourceId)
+  await flood.getByLabel('Reviewed admission ID').fill(common.admissionId)
+  await flood.getByLabel('Reviewed file SHA-256').fill(common.inputSha256)
+  await flood.getByLabel('Public activation code').fill('EMSR761')
+  await flood.getByLabel('Activation JSON').setInputFiles({
+    name: 'emsr761.json', mimeType: 'application/json', buffer: Buffer.from('{"count":1}'),
+  })
+  await flood.getByRole('button', {name: 'Compare two cutoffs'}).click()
+
+  const cutoffA = flood.getByLabel('Cutoff A (earlier baseline)')
+  const cutoffB = flood.getByLabel('Cutoff B (later cutoff)')
+  const compareButton = flood.getByRole('button', {name: 'Compare cutoffs'})
+  const results = flood.getByRole('region', {name: 'Flood cutoff comparison results'})
+
+  // Baseline comparison returning v1 and v2.
+  await cutoffA.fill('2024-09-20T10:00:00Z')
+  await cutoffB.fill('2024-09-20T13:13:21Z')
+  await compareButton.click()
+  await expect(results.locator('summary[data-flood-version-id="v2"]')).toBeVisible()
+
+  // Focus recovery: focus v2 while refresh drops v2 -> focus moves to retained v1.
+  mode = 'defer-next'
+  await cutoffB.fill('2024-09-20T10:00:00Z')
+  await compareButton.click()
+  await expect.poll(() => releaseDeferred !== null).toBe(true)
+  await results.locator('summary[data-flood-version-id="v2"]').focus()
+  await expect(results.locator('summary[data-flood-version-id="v2"]')).toBeFocused()
+  releaseDeferred!()
+  releaseDeferred = null
+  await expect(results.locator('summary[data-flood-version-id="v2"]')).toHaveCount(0)
+  await expect(results.locator('summary[data-flood-version-id="v1"]')).toBeFocused()
+
+  // Focus recovery to comparison heading when all rows disappear on refresh.
+  mode = 'defer-next'
+  await cutoffA.fill('2024-09-20T09:00:00Z')
+  await cutoffB.fill('2024-09-20T09:30:00Z')
+  await compareButton.click()
+  await expect.poll(() => releaseDeferred !== null).toBe(true)
+  await results.locator('summary[data-flood-version-id="v1"]').focus()
+  releaseDeferred!()
+  releaseDeferred = null
+  await expect(results.getByText('No delivered versions from this file by the selected cutoff.')).toBeVisible()
+  await expect(results.getByRole('heading', {name: 'EMSR761 · Cutoff comparison'})).toBeFocused()
+
+  // Superseded/stale response is ignored when a newer submission completes first.
+  mode = 'defer-next'
+  await cutoffA.fill('2024-09-20T10:00:00Z')
+  await cutoffB.fill('2024-09-20T17:00:00Z')
+  await compareButton.click()
+  await expect.poll(() => releaseDeferred !== null).toBe(true)
+  const releaseStale = releaseDeferred!
+  releaseDeferred = null
+
+  await cutoffB.fill('2024-09-20T10:00:00Z')
+  await compareButton.click()
+  await expect(results.getByRole('status')).toContainText('1 present at both cutoffs')
+  await expect(results.locator('summary[data-flood-version-id="v3"]')).toHaveCount(0)
+
+  // Release the earlier slow request and confirm it does not overwrite the newer result.
+  releaseStale()
+  await page.waitForTimeout(100)
+  await expect(results.getByRole('status')).toContainText('2024-09-20 10:00:00 UTC')
+  await expect(results.locator('summary[data-flood-version-id="v3"]')).toHaveCount(0)
+
+  // Mismatched manifest clears displayed comparison and shows role="alert".
+  mode = 'mismatch-manifest'
+  await compareButton.click()
+  await expect(results).toHaveCount(0)
+  await expect(flood.getByRole('alert')).toContainText(/manifest SHA-256/)
+
+  // Restore valid comparison, then verify inconsistent baseline clears comparison and alerts.
+  await compareButton.click()
+  await expect(results).toBeVisible()
+  mode = 'inconsistent-baseline'
+  await compareButton.click()
+  await expect(results).toHaveCount(0)
+  await expect(flood.getByRole('alert')).toContainText(/absent from Cutoff B/)
+
+  // Restore valid comparison, then verify server error clears comparison and alerts.
+  await compareButton.click()
+  await expect(results).toBeVisible()
+  mode = 'server-error'
+  await compareButton.click()
+  await expect(results).toHaveCount(0)
+  await expect(flood.getByRole('alert')).toContainText('Source policy expired for review.')
+
+  // Restore valid comparison, then switch releases and confirm full state reset.
+  await compareButton.click()
+  await expect(results).toBeVisible()
+  await releasesSelect.selectOption(secondRelease.id)
+  await expect(panel.getByRole('heading', {name: secondRelease.name})).toBeVisible()
+  const secondFlood = panel.getByText('Copernicus flood mapping', {exact: true}).locator('..')
+  await secondFlood.getByText('Copernicus flood mapping', {exact: true}).click()
+  await expect(secondFlood.getByLabel('Source ID', {exact: true})).toHaveValue('')
+  await expect(secondFlood.getByRole('region', {name: 'Flood cutoff comparison results'})).toHaveCount(0)
+  await expect(secondFlood.getByLabel('Delivery cutoff in UTC')).toBeVisible()
+})

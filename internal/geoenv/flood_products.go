@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -34,23 +35,42 @@ type floodImage struct {
 }
 
 type floodProducts struct {
-	Activation      string         `json:"activation"`
-	Cutoff          time.Time      `json:"cutoff"`
-	VersionCoverage string         `json:"versionCoverage"`
-	Products        []floodProduct `json:"products"`
+	Activation         string         `json:"activation"`
+	Cutoff             time.Time      `json:"cutoff"`
+	BaselineCutoff     *time.Time     `json:"baselineCutoff,omitempty"`
+	VersionCoverage    string         `json:"versionCoverage"`
+	Products           []floodProduct `json:"products"`
+	BaselineVersionIDs *[]string      `json:"baselineVersionIds,omitempty"`
+}
+
+func parseFloodReviewQuery(query url.Values, now time.Time) (string, time.Time, *time.Time, error) {
+	activation := query.Get("activation")
+	cutoff, err := time.Parse(time.RFC3339Nano, query.Get("knownAt"))
+	if !cemsActivationCode.MatchString(activation) || err != nil || cutoff.After(now) {
+		return "", time.Time{}, nil, apperr.Validation("provide a public EMSR activation and a historical cutoff with a UTC offset")
+	}
+	rawBaseline := query.Get("baselineKnownAt")
+	if rawBaseline == "" {
+		return activation, cutoff, nil, nil
+	}
+	baseline, err := time.Parse(time.RFC3339Nano, rawBaseline)
+	if err != nil || baseline.After(now) || baseline.After(cutoff) {
+		return "", time.Time{}, nil, apperr.Validation("provide a historical baseline cutoff with a UTC offset at or before knownAt")
+	}
+	utcBaseline := baseline.UTC()
+	return activation, cutoff, &utcBaseline, nil
 }
 
 func (s Service) reviewFloodProducts(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
-	activation := query.Get("activation")
-	cutoff, err := time.Parse(time.RFC3339Nano, query.Get("knownAt"))
-	if !cemsActivationCode.MatchString(activation) || err != nil || cutoff.After(time.Now()) {
-		httpx.Error(w, apperr.Validation("provide a public EMSR activation and a historical cutoff with a UTC offset"))
+	activation, cutoff, baselineCutoff, err := parseFloodReviewQuery(query, time.Now())
+	if err != nil {
+		httpx.Error(w, err)
 		return
 	}
 	s.reviewSimulationSource(w, r, "copernicus-ems-rapid-mapping", "emergency-response-v1", query.Get("inputSha256"),
 		func(raw []byte) (string, any, error) {
-			report, err := summarizeFloodProducts(raw, activation, cutoff)
+			report, err := summarizeFloodProductsWithBaseline(raw, activation, cutoff, baselineCutoff)
 			return "floodMapping", report, err
 		})
 }
@@ -65,8 +85,15 @@ func parseCEMSTime(value string) (time.Time, error) {
 }
 
 func summarizeFloodProducts(raw []byte, activation string, cutoff time.Time) (floodProducts, error) {
+	return summarizeFloodProductsWithBaseline(raw, activation, cutoff, nil)
+}
+
+func summarizeFloodProductsWithBaseline(raw []byte, activation string, cutoff time.Time, baselineCutoff *time.Time) (floodProducts, error) {
 	out := floodProducts{Activation: activation, Cutoff: cutoff.UTC(), VersionCoverage: "versions-in-supplied-response",
 		Products: []floodProduct{}}
+	if baselineCutoff != nil && baselineCutoff.After(cutoff) {
+		return out, apperr.Validation("provide a historical baseline cutoff with a UTC offset at or before knownAt")
+	}
 	var page struct {
 		Count   int     `json:"count"`
 		Next    *string `json:"next"`
@@ -152,5 +179,16 @@ func summarizeFloodProducts(raw []byte, activation string, cutoff time.Time) (fl
 		}
 		return cmp.Compare(a.VersionID, b.VersionID)
 	})
+	if baselineCutoff != nil {
+		baseline := baselineCutoff.UTC()
+		out.BaselineCutoff = &baseline
+		baselineIDs := []string{}
+		for _, product := range out.Products {
+			if !product.DeliveredAt.After(baseline) {
+				baselineIDs = append(baselineIDs, product.VersionID)
+			}
+		}
+		out.BaselineVersionIDs = &baselineIDs
+	}
 	return out, nil
 }

@@ -4,7 +4,7 @@ import { useScrubStore } from '@/stores/scrub'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from '@tanstack/react-router'
 
-import { Dialog as BaseDialog } from '@base-ui-components/react/dialog'
+import { Dialog as BaseDialog } from '@base-ui/react/dialog'
 
 import { UserIcon } from '@/components/icons'
 import { Menu } from '@/components/ui/menu'

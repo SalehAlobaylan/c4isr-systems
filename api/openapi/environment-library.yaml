@@ -831,6 +831,7 @@ paths:
         - {name: inputSha256, in: query, required: true, schema: {type: string}}
         - {name: activation, in: query, required: true, schema: {type: string}}
         - {name: knownAt, in: query, required: true, schema: {type: string, format: date-time}}
+        - {name: baselineKnownAt, in: query, required: false, schema: {type: string, format: date-time}}
       requestBody:
         required: true
         content:
@@ -1274,7 +1275,9 @@ components:
               properties:
                 activation: {type: string}
                 cutoff: {type: string, format: date-time}
+                baselineCutoff: {type: string, format: date-time}
                 versionCoverage: {type: string, enum: [versions-in-supplied-response]}
+                baselineVersionIds: {type: array, items: {type: string}}
                 products:
                   type: array
                   items:

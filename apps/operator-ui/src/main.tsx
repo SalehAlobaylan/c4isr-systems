@@ -1,6 +1,7 @@
 /* Must come first: it fixes the cascade layer order for the whole document. */
+import { DirectionProvider, type TextDirection } from '@base-ui/react/direction-provider'
 import { RouterProvider } from '@tanstack/react-router'
-import { StrictMode } from 'react'
+import { StrictMode, useEffect, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 
 /*
@@ -33,15 +34,49 @@ import { router } from '@/router'
  */
 import '@/index.css'
 
+function readDocumentDirection(): TextDirection {
+  const explicit = document.documentElement.dir.trim().toLowerCase()
+  if (explicit === 'rtl') return 'rtl'
+  if (explicit === 'ltr') return 'ltr'
+  if (typeof getComputedStyle === 'function') {
+    return getComputedStyle(document.documentElement).direction === 'rtl' ? 'rtl' : 'ltr'
+  }
+  return 'ltr'
+}
+
+/**
+ * Keeps Base UI's `<DirectionProvider>` synchronized with `<html dir="...">`
+ * so dynamic LTR/RTL switches update keyboard navigation and floating placement.
+ */
+function RootDirectionProvider({ children }: { children: ReactNode }) {
+  const [direction, setDirection] = useState<TextDirection>(readDocumentDirection)
+
+  useEffect(() => {
+    const target = document.documentElement
+    const sync = () => {
+      const next = readDocumentDirection()
+      setDirection((current) => (current === next ? current : next))
+    }
+    sync()
+    const observer = new MutationObserver(sync)
+    observer.observe(target, { attributes: true, attributeFilter: ['dir'] })
+    return () => observer.disconnect()
+  }, [])
+
+  return <DirectionProvider direction={direction}>{children}</DirectionProvider>
+}
+
 const rootElement = document.getElementById('root')
 if (!rootElement) throw new Error('Root element #root not found')
 
 createRoot(rootElement).render(
   <StrictMode>
-    <WorkspaceProvider>
-      <RealtimeProvider>
-        <RouterProvider router={router} />
-      </RealtimeProvider>
-    </WorkspaceProvider>
+    <RootDirectionProvider>
+      <WorkspaceProvider>
+        <RealtimeProvider>
+          <RouterProvider router={router} />
+        </RealtimeProvider>
+      </WorkspaceProvider>
+    </RootDirectionProvider>
   </StrictMode>,
 )
