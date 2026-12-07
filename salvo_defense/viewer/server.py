@@ -25,7 +25,7 @@ from ..service import SalvoService
 
 VIEWER_DIR = Path(__file__).resolve().parent
 REPO_ROOT = VIEWER_DIR.parents[1]
-RUN_ASSET_RE = re.compile(r"^/api/runs/([a-zA-Z0-9_-]+)(?:/(replay\.json|terrain\.glb|imagery\.json|cancel))?$")
+RUN_ASSET_RE = re.compile(r"^/api/runs/([a-zA-Z0-9_-]+)(?:/(replay\.json|terrain\.glb|imagery\.json|buildings\.bin|cancel))?$")
 SESSION_RE = re.compile(r"^/api/sessions/([a-zA-Z0-9_-]+)(?:/(step|commands|stop))?$")
 
 
@@ -156,6 +156,11 @@ class SalvoRouter:
                     doc = json.loads(rp.read_text(encoding="utf-8"))
                     return json_response(filter_salvo_replay(doc, view="operator"))
                 return file_response(rp, "application/json")
+            if asset == "buildings.bin":
+                raw = self.service.run_buildings_binary(job_id)
+                if raw is None:
+                    return int(HTTPStatus.NOT_FOUND), "text/plain; charset=utf-8", b"No buildings"
+                return int(HTTPStatus.OK), "application/octet-stream", raw
             if asset == "terrain.glb":
                 if glb is None:
                     return int(HTTPStatus.NOT_FOUND), "text/plain; charset=utf-8", b"No GLB"

@@ -678,7 +678,19 @@ def run_salvo_comparison(
         sg = env.height_at(s.east, s.north, fallback=env.up_median)
         lon, lat, _ = env.enu_to_geodetic(s.east, s.north, sg + s.mast_agl_m)
         sensors_out.append(
-            {"id": s.id, "type": s.type, "label": s.label, "enu": [round(s.east, 1), round(s.north, 1), round(sg + s.mast_agl_m, 1)], "lon": round(lon, 6), "lat": round(lat, 6), "maxRangeM": s.max_range_m}
+            {
+                "id": s.id,
+                "type": s.type,
+                "label": s.label,
+                "enu": [round(s.east, 1), round(s.north, 1), round(sg + s.mast_agl_m, 1)],
+                "siteUpM": round(sg, 1),
+                "mastAglM": round(s.mast_agl_m, 1),
+                "sectorCenterDeg": round(float(getattr(s, "sector_center_deg", 45.0)), 1),
+                "sectorWidthDeg": round(float(getattr(s, "sector_width_deg", 48.0)), 1),
+                "lon": round(lon, 6),
+                "lat": round(lat, 6),
+                "maxRangeM": s.max_range_m,
+            }
         )
 
     first_run = next(iter(runs.values()))

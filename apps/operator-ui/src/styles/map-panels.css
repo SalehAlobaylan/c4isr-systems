@@ -910,7 +910,7 @@
   .map-peek-card {
     position: absolute;
     right: 12px;
-    bottom: 42px;
+    bottom: 58px;
     width: min(352px, calc(100% - 24px));
     max-height: min(52vh, 380px);
     display: flex;
@@ -1225,11 +1225,105 @@
     margin: 3px 6px;
   }
 
-  /* Bottom-Center Non-Colliding Map Notice Toast (clears MapLibre attribution bar) */
+  /* Bottom-Center Floating Map Lens & Basemap Dock */
+  .map-lens-dock {
+    position: absolute;
+    left: 50%;
+    bottom: 12px;
+    transform: translateX(-50%);
+    z-index: 15;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 3px;
+    border: 1px solid var(--emad-border-control);
+    border-radius: var(--emad-radius-control);
+    background: var(--emad-surface-overlay);
+    box-shadow: var(--emad-shadow-float);
+    font-size: var(--emad-type-dense);
+    max-width: calc(100% - 24px);
+    backdrop-filter: blur(8px);
+  }
+  .map-lens-dock-btn {
+    min-height: 30px;
+    padding: 4px 10px;
+    border-radius: var(--emad-radius-compact);
+    color: var(--emad-text-primary);
+    font-size: var(--emad-type-dense);
+    font-weight: 500;
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+  }
+  .map-lens-dock-btn:hover:not(:disabled) {
+    background: var(--emad-surface-hover);
+  }
+  .map-lens-dock-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .map-lens-dock-btn[aria-pressed='true'],
+  .map-lens-dock-btn[aria-expanded='true'] {
+    background: var(--emad-surface-selected);
+    color: var(--emad-link);
+    font-weight: 600;
+  }
+  .map-lens-dock-sep {
+    width: 1px;
+    height: 18px;
+    background: var(--emad-border-subtle);
+    margin: 0 2px;
+    flex-shrink: 0;
+  }
+  .map-lens-basemap-menu {
+    position: absolute;
+    left: 0;
+    bottom: calc(100% + 6px);
+    min-width: 210px;
+    padding: 4px;
+    border: 1px solid var(--emad-border-control);
+    border-radius: var(--emad-radius-card);
+    background: var(--emad-surface-panel);
+    box-shadow: var(--emad-shadow-float);
+    z-index: 28;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .map-lens-basemap-menu > button {
+    width: 100%;
+    min-height: 30px;
+    padding: 5px 10px;
+    border-radius: var(--emad-radius-control);
+    text-align: left;
+    color: var(--emad-text-primary);
+    font-size: var(--emad-type-dense);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    cursor: pointer;
+  }
+  .map-lens-basemap-menu > button:hover:not(:disabled) {
+    background: var(--emad-surface-hover);
+  }
+  .map-lens-basemap-menu > button[aria-checked='true'] {
+    background: var(--emad-surface-selected);
+    color: var(--emad-link);
+    font-weight: 600;
+  }
+  .map-lens-basemap-menu > button:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  /* Bottom-Center Non-Colliding Map Notice Toast (clears MapLensDock and attribution bar) */
   .map-toast {
     position: absolute;
     left: 50%;
-    bottom: 44px;
+    bottom: 60px;
     transform: translateX(-50%);
     max-width: min(560px, calc(100% - 32px));
     padding: 7px 12px;
@@ -2230,11 +2324,14 @@
       left: 8px;
       right: 8px;
       width: auto;
-      bottom: 36px;
+      bottom: 58px;
     }
     .map-legend {
       bottom: 10px;
       left: 8px;
+    }
+    .map-lens-dock[data-peek-open='true'] {
+      display: none;
     }
     .map-telemetry-footer {
       padding: 3px 8px;

@@ -345,7 +345,8 @@ function LibraryView({linkedRelease}: {linkedRelease: string}) {
           </> : <p role="status">Loading quality evidence…</p>}
         </details>
         <ul>{selected.manifest.members.map(item => <li key={item.name}>{item.layer} · {sizeLabel(item.bytes)}</li>)}</ul>
-        {selected.manifest.quality.observations?.weather && <WeatherField key={selected.manifestSha256} field={selected.manifest.quality.observations.weather} />}
+        {selected.manifest.quality.observations?.weather && <WeatherField key={selected.manifestSha256} field={selected.manifest.quality.observations.weather}
+          onProjectWind={host ? slice => window.dispatchEvent(new CustomEvent('emad:project-wind', {detail: slice})) : undefined} />}
         {selected.manifest.quality.coastal && <CoastalContext key={selected.manifestSha256} value={selected.manifest.quality.coastal} />}
         {!!selected.manifest.quality.enrichment?.modeledBuildingContext?.length && <details>
           <summary>Modeled building height context</summary>
@@ -477,7 +478,8 @@ function ReleaseTerrain({release, roadFocus, onClearRoadFocus}: {release: Releas
     item.state === 'READY' && item.schemaVersion === 1 && new Date(item.retainUntil).getTime() > Date.now(),
   ) ?? []
   const terrain = available.filter(item => item.recipe === 'terrain-glb-v1' || item.recipe === 'terrain-glb-v2' || item.recipe === 'ground-glb-v1')
-  const street = available.find(item => item.recipe === 'street-pmtiles-v1')
+  const street = available.find(item => item.recipe === 'street-pmtiles-v2') ??
+    available.find(item => item.recipe === 'street-pmtiles-v1')
   const selected = roadFocus
     ? terrain.find(item => item.id === activeDisplay && item.recipe !== 'ground-glb-v1') ?? terrain.find(item => item.recipe !== 'ground-glb-v1')
     : terrain.find(item => item.id === activeDisplay)

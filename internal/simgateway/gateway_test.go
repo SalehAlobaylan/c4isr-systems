@@ -482,3 +482,36 @@ func TestGatewaySimAssetProxyAndValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayRejectsInjectedBiomeAndRunIDs(t *testing.T) {
+	workerCalls := 0
+	workerHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		workerCalls++
+		w.WriteHeader(http.StatusOK)
+	})
+	svc := NewService("http://sim-worker.local", "", 1, false, nil, nil, nil)
+	svc.Worker.HTTP = &http.Client{Transport: handlerTransport(workerHandler)}
+	defer svc.Close()
+
+	router := chi.NewRouter()
+	svc.Mount(router)
+
+	injectedPaths := []string{
+		"/sim-platform/biomes/riyadh%23fragment/buildings.bin",
+		"/sim-platform/biomes/riyadh%3Fquery=1/exposure.bin",
+		"/sim-platform/biomes/..%2Fetc/road-graph.json",
+		"/sim-platform/salvo/runs/salvjob_abc%23/terrain.glb",
+		"/sim-platform/salvo/runs/salvjob_abc%3Fview=debrief/terrain.glb",
+		"/sim-platform/runs/salvjob_abc%23/replay.json",
+	}
+	for _, p := range injectedPaths {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for injected ID %s, got %d", p, rec.Code)
+		}
+	}
+	if workerCalls != 0 {
+		t.Fatalf("expected zero worker calls on rejected IDs, got %d", workerCalls)
+	}
+}

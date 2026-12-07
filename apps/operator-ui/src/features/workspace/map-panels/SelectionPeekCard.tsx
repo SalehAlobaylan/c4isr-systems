@@ -24,6 +24,36 @@ interface SelectionPeekCardProps {
   onChooseAggregateRecord: (record: Record<string, unknown>) => void
   onClearPinnedPlace: () => void
   onClearReferenceDrawing: () => void
+  onProbeHere?: (lng: number, lat: number) => void
+  onOpenAoiCutout?: () => void
+}
+
+function geometryCenter(geometry?: Geometry | null): [number, number] | null {
+  if (!geometry) return null
+  if (geometry.type === 'Point') {
+    const [lng, lat] = geometry.coordinates
+    return Number.isFinite(lng) && Number.isFinite(lat) ? [lng, lat] : null
+  }
+  const ring =
+    geometry.type === 'Polygon'
+      ? geometry.coordinates[0]
+      : geometry.type === 'MultiPolygon'
+        ? geometry.coordinates[0]?.[0]
+        : geometry.type === 'LineString'
+          ? geometry.coordinates
+          : undefined
+  if (!ring?.length) return null
+  let sumLng = 0
+  let sumLat = 0
+  let count = 0
+  for (const pt of ring) {
+    if (Number.isFinite(pt[0]) && Number.isFinite(pt[1])) {
+      sumLng += pt[0]
+      sumLat += pt[1]
+      count++
+    }
+  }
+  return count > 0 ? [sumLng / count, sumLat / count] : null
 }
 
 function citationForFeature(feature: Feature): { kind: CaseCitationKind; id: string; label?: string } | null {
@@ -59,6 +89,8 @@ export function SelectionPeekCard({
   onChooseAggregateRecord,
   onClearPinnedPlace,
   onClearReferenceDrawing,
+  onProbeHere,
+  onOpenAoiCutout,
 }: SelectionPeekCardProps) {
   const record = selected[0]
 
@@ -69,6 +101,8 @@ export function SelectionPeekCard({
     const info = kindKey in layerInfo ? layerInfo[kindKey] : undefined
     const citation = citationForFeature(record)
     const alreadyAttached = citation ? attachedKeys.includes(citationKey(citation.kind, citation.id)) : false
+    const center = geometryCenter(record.geometry)
+    const isPolygonal = record.geometry?.type === 'Polygon' || record.geometry?.type === 'MultiPolygon'
 
     return (
       <section className="map-peek-card atlas-peek" aria-label="Selected map object">
@@ -223,6 +257,20 @@ export function SelectionPeekCard({
               Show pixels
             </button>
           )}
+          {onProbeHere && center && (
+            <button
+              type="button"
+              className="ux-button"
+              onClick={() => onProbeHere(center[0], center[1])}
+            >
+              Probe here
+            </button>
+          )}
+          {onOpenAoiCutout && isPolygonal && (
+            <button type="button" className="ux-button" onClick={onOpenAoiCutout}>
+              3D Cutout
+            </button>
+          )}
           <button
             type="button"
             className="ux-button ml-auto"
@@ -238,6 +286,7 @@ export function SelectionPeekCard({
 
   // 2. Pinned Arabic / geographic place point (previously an unstyled top banner)
   if (canReadGeography && pinnedPlace) {
+    const placeCenter = geometryCenter(pinnedPlace.geometry)
     return (
       <section className="map-peek-card" aria-label="Selected place reference">
         <header className="map-peek-head">
@@ -260,6 +309,20 @@ export function SelectionPeekCard({
           <button type="button" className="ux-button" onClick={() => onLocate(pinnedPlace)}>
             Locate
           </button>
+          {onProbeHere && placeCenter && (
+            <button
+              type="button"
+              className="ux-button"
+              onClick={() => onProbeHere(placeCenter[0], placeCenter[1])}
+            >
+              Probe here
+            </button>
+          )}
+          {onOpenAoiCutout && (
+            <button type="button" className="ux-button" onClick={onOpenAoiCutout}>
+              3D Cutout
+            </button>
+          )}
           <button type="button" className="ux-button ml-auto" onClick={onClearPinnedPlace}>
             Clear place selection
           </button>

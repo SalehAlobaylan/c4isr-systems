@@ -5,20 +5,125 @@ import (
 	"compress/gzip"
 	"encoding/binary"
 	"encoding/json"
+	"image/png"
 	"io"
 	"math"
 )
 
-// The bounded street profile uses a gzip root, metadata and vector tiles.
-// Every tile is checked before a scoped browser can open the archive.
+type pmtilesArchiveSpec struct {
+	tileCompression      byte
+	tileType             byte
+	minZoomLo, minZoomHi byte
+	maxZoomLo, maxZoomHi byte
+	boundsTol            float64
+	maxEntries           uint64
+	maxTileCompressed    uint64
+	maxTileInflated      int64
+	maxTotalInflated     int
+}
+
 func validStreetArchive(raw []byte, bounds [4]float64) bool {
+	return validatePMTilesArchive(raw, bounds, pmtilesArchiveSpec{
+		tileCompression: 2, tileType: 1,
+		minZoomLo: 12, minZoomHi: 12, maxZoomLo: 16, maxZoomHi: 16,
+		boundsTol: 1e-6, maxEntries: 4096,
+		maxTileCompressed: 1_000_000, maxTileInflated: 4 << 20, maxTotalInflated: 128 << 20,
+	}, func(metadata []byte) bool {
+		var document struct {
+			Type, Format string
+			Layers       []struct {
+				ID     string
+				Fields map[string]string
+			} `json:"vector_layers"`
+		}
+		if json.Unmarshal(metadata, &document) != nil || document.Type != "baselayer" || document.Format != "pbf" || len(document.Layers) != 3 {
+			return false
+		}
+		seen := map[string]bool{}
+		for _, layer := range document.Layers {
+			if (layer.ID != "roads" && layer.ID != "buildings" && layer.ID != "water") || seen[layer.ID] || layer.Fields["source_id"] != "String" {
+				return false
+			}
+			seen[layer.ID] = true
+		}
+		return true
+	}, func(tile []byte) bool {
+		return len(tile) > 0 && tile[0] == 0x1a
+	})
+}
+
+func validStreetArchiveV2(raw []byte, bounds [4]float64) bool {
+	return validatePMTilesArchive(raw, bounds, pmtilesArchiveSpec{
+		tileCompression: 2, tileType: 1,
+		minZoomLo: 8, minZoomHi: 12, maxZoomLo: 14, maxZoomHi: 16,
+		boundsTol: 1e-5, maxEntries: 16384,
+		maxTileCompressed: 1_000_000, maxTileInflated: 4 << 20, maxTotalInflated: 256 << 20,
+	}, func(metadata []byte) bool {
+		var document struct {
+			Type, Format string
+			Layers       []struct {
+				ID     string
+				Fields map[string]string
+			} `json:"vector_layers"`
+		}
+		if json.Unmarshal(metadata, &document) != nil || document.Type != "baselayer" || document.Format != "pbf" || len(document.Layers) != 3 {
+			return false
+		}
+		seen := map[string]bool{}
+		for _, layer := range document.Layers {
+			if (layer.ID != "roads" && layer.ID != "buildings" && layer.ID != "water") || seen[layer.ID] || layer.Fields["source_id"] != "String" {
+				return false
+			}
+			if layer.ID == "buildings" && layer.Fields["height_m"] != "Number" {
+				return false
+			}
+			seen[layer.ID] = true
+		}
+		return true
+	}, func(tile []byte) bool {
+		return len(tile) > 0 && tile[0] == 0x1a
+	})
+}
+
+func validTerrainDemArchive(raw []byte, bounds [4]float64) bool {
+	return validatePMTilesArchive(raw, bounds, pmtilesArchiveSpec{
+		tileCompression: 1, tileType: 2,
+		minZoomLo: 0, minZoomHi: 14, maxZoomLo: 0, maxZoomHi: 15,
+		boundsTol: 1e-5, maxEntries: 4096,
+		maxTileCompressed: 512 << 10, maxTileInflated: 512 << 10, maxTotalInflated: 32 << 20,
+	}, func(metadata []byte) bool {
+		var document struct {
+			Type     string `json:"type"`
+			Format   string `json:"format"`
+			Encoding string `json:"encoding"`
+		}
+		return json.Unmarshal(metadata, &document) == nil &&
+			document.Type == "baselayer" && document.Format == "png" && document.Encoding == "terrarium"
+	}, func(tile []byte) bool {
+		if len(tile) < 8 || !bytes.Equal(tile[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}) {
+			return false
+		}
+		cfg, err := png.DecodeConfig(bytes.NewReader(tile))
+		return err == nil && cfg.Width == 256 && cfg.Height == 256
+	})
+}
+
+func validatePMTilesArchive(
+	raw []byte,
+	bounds [4]float64,
+	spec pmtilesArchiveSpec,
+	checkMeta func([]byte) bool,
+	checkTile func([]byte) bool,
+) bool {
 	if len(raw) < 127 || string(raw[:7]) != "PMTiles" || raw[7] != 3 ||
-		raw[96] != 1 || raw[97] != 2 || raw[98] != 2 || raw[99] != 1 || raw[100] != 12 || raw[101] != 16 {
+		raw[96] != 1 || raw[97] != 2 || raw[98] != spec.tileCompression || raw[99] != spec.tileType ||
+		raw[100] < spec.minZoomLo || raw[100] > spec.minZoomHi ||
+		raw[101] < spec.maxZoomLo || raw[101] > spec.maxZoomHi || raw[100] > raw[101] {
 		return false
 	}
 	for i, edge := range bounds {
 		actual := float64(int32(binary.LittleEndian.Uint32(raw[102+4*i:]))) / 1e7
-		if math.Abs(actual-edge) > 1e-6 {
+		if math.Abs(actual-edge) > spec.boundsTol {
 			return false
 		}
 	}
@@ -35,43 +140,31 @@ func validStreetArchive(raw []byte, bounds [4]float64) bool {
 		return false
 	}
 	metadata, ok := inflateDisplay(raw[meta:leaves], 512<<10)
-	var document struct {
-		Type, Format string
-		Layers       []struct {
-			ID     string
-			Fields map[string]string
-		} `json:"vector_layers"`
-	}
-	if !ok || json.Unmarshal(metadata, &document) != nil || document.Type != "baselayer" || document.Format != "pbf" || len(document.Layers) != 3 {
+	if !ok || !checkMeta(metadata) {
 		return false
 	}
-	seen := map[string]bool{}
-	for _, layer := range document.Layers {
-		if (layer.ID != "roads" && layer.ID != "buildings" && layer.ID != "water") || seen[layer.ID] || layer.Fields["source_id"] != "String" {
-			return false
-		}
-		seen[layer.ID] = true
-	}
-	directory, ok := inflateDisplay(raw[root:meta], 256<<10)
+	directory, ok := inflateDisplay(raw[root:meta], 512<<10)
 	if !ok {
 		return false
 	}
 	r := bytes.NewReader(directory)
 	count, err := binary.ReadUvarint(r)
-	if err != nil || count == 0 || count > 4096 || count != binary.LittleEndian.Uint64(raw[80:88]) {
+	if err != nil || count == 0 || count > spec.maxEntries || count != binary.LittleEndian.Uint64(raw[80:88]) {
 		return false
 	}
+	minID := ((uint64(1) << (2 * uint(raw[100]))) - 1) / 3
+	maxID := ((uint64(1) << (2 * uint(raw[101]+1))) - 1) / 3
 	var lastID, addressed uint64
 	for i := range count {
 		delta, err := binary.ReadUvarint(r)
-		if err != nil || delta >= 5726623061 || delta == 0 && i > 0 || lastID+delta >= 5726623061 || lastID+delta < 5592405 {
+		if err != nil || delta >= maxID || delta == 0 && i > 0 || lastID+delta >= maxID || lastID+delta < minID {
 			return false
 		}
 		lastID += delta
 	}
 	for range count {
 		run, err := binary.ReadUvarint(r)
-		if err != nil || run == 0 || run > 4096 || addressed+run > 4096 {
+		if err != nil || run == 0 || run > spec.maxEntries || addressed+run > spec.maxEntries {
 			return false
 		}
 		addressed += run
@@ -82,7 +175,7 @@ func validStreetArchive(raw []byte, bounds [4]float64) bool {
 	lengths := make([]uint64, count)
 	for i := range lengths {
 		length, err := binary.ReadUvarint(r)
-		if err != nil || length == 0 || length > 1000000 {
+		if err != nil || length == 0 || length > spec.maxTileCompressed {
 			return false
 		}
 		lengths[i] = length
@@ -105,9 +198,22 @@ func validStreetArchive(raw []byte, bounds [4]float64) bool {
 		}
 		key := [2]uint64{offset, end}
 		if !verified[key] {
-			data, ok := inflateDisplay(raw[tiles+offset:tiles+end], 4<<20)
+			payload := raw[tiles+offset : tiles+end]
+			var data []byte
+			if spec.tileCompression == 2 {
+				var ok bool
+				data, ok = inflateDisplay(payload, spec.maxTileInflated)
+				if !ok {
+					return false
+				}
+			} else {
+				if int64(len(payload)) > spec.maxTileInflated {
+					return false
+				}
+				data = payload
+			}
 			total += len(data)
-			if !ok || len(data) == 0 || data[0] != 0x1a || total > 128<<20 {
+			if total > spec.maxTotalInflated || !checkTile(data) {
 				return false
 			}
 			verified[key] = true

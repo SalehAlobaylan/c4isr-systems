@@ -92,8 +92,8 @@ paths:
         - {"name":"Range","in":"header","required":false,"schema":{"type":"string"}}
         - {"name":"If-Range","in":"header","required":false,"schema":{"type":"string"}}
       responses:
-        '200': {"description":"Verified display bytes","content":{"model/gltf-binary":{"schema":{"type":"string","format":"binary"}},"application/json":{"schema":{"type":"object"}},"application/vnd.pmtiles":{"schema":{"type":"string","format":"binary"}}},"headers":{"ETag":{"schema":{"type":"string"}},"Accept-Ranges":{"schema":{"const":"bytes"}},"Content-Length":{"schema":{"type":"integer"}}}}
-        '206': {"description":"One range of the verified display","content":{"model/gltf-binary":{"schema":{"type":"string","format":"binary"}},"application/json":{"schema":{"type":"object"}},"application/vnd.pmtiles":{"schema":{"type":"string","format":"binary"}}},"headers":{"ETag":{"schema":{"type":"string"}},"Content-Range":{"schema":{"type":"string"}},"Accept-Ranges":{"schema":{"const":"bytes"}},"Content-Length":{"schema":{"type":"integer"}}}}
+        '200': {"description":"Verified display bytes","content":{"model/gltf-binary":{"schema":{"type":"string","format":"binary"}},"application/json":{"schema":{"type":"object"}},"application/vnd.pmtiles":{"schema":{"type":"string","format":"binary"}},"application/octet-stream":{"schema":{"type":"string","format":"binary"}}},"headers":{"ETag":{"schema":{"type":"string"}},"Accept-Ranges":{"schema":{"const":"bytes"}},"Content-Length":{"schema":{"type":"integer"}}}}
+        '206': {"description":"One range of the verified display","content":{"model/gltf-binary":{"schema":{"type":"string","format":"binary"}},"application/json":{"schema":{"type":"object"}},"application/vnd.pmtiles":{"schema":{"type":"string","format":"binary"}},"application/octet-stream":{"schema":{"type":"string","format":"binary"}}},"headers":{"ETag":{"schema":{"type":"string"}},"Content-Range":{"schema":{"type":"string"}},"Accept-Ranges":{"schema":{"const":"bytes"}},"Content-Length":{"schema":{"type":"integer"}}}}
         '416': {"description":"Unsatisfiable or unsupported byte range","headers":{"Content-Range":{"schema":{"type":"string"}}}}
         '4XX': {"description":"Display request rejected","content":{"application/json":{"schema":{"$ref":"./openapi.yaml#/components/schemas/Error"}}}}
     put:
@@ -102,7 +102,7 @@ paths:
       description: Requires environments.qualify and the reservation owner. Send the exact Content-Length and binary bytes. Corrupt content returns a validation error. An identical retry after publication returns the ready record.
       parameters:
         - {"name":"id","in":"path","required":true,"schema":{"type":"string"}}
-      requestBody: {"required":true,"content":{"model/gltf-binary":{"schema":{"type":"string","format":"binary"}},"application/json":{"schema":{"type":"object"}},"application/vnd.pmtiles":{"schema":{"type":"string","format":"binary"}}}}
+      requestBody: {"required":true,"content":{"model/gltf-binary":{"schema":{"type":"string","format":"binary"}},"application/json":{"schema":{"type":"object"}},"application/vnd.pmtiles":{"schema":{"type":"string","format":"binary"}},"application/octet-stream":{"schema":{"type":"string","format":"binary"}}}}
       responses:
         '200': {"description":"Display manifest and current state","content":{"application/json":{"schema":{"$ref":"#/components/schemas/EnvironmentDisplay"}}}}
         '4XX': {"description":"Display request rejected","content":{"application/json":{"schema":{"$ref":"./openapi.yaml#/components/schemas/Error"}}}}
@@ -151,7 +151,7 @@ components:
         requestKey: {"type":"string","minLength":1,"maxLength":128}
         manifestSha256: {"type":"string","pattern":"^[0-9a-f]{64}$"}
         toolchainSha256: {"type":"string","pattern":"^[0-9a-f]{64}$"}
-        recipe: {"type":"string","enum":["terrain-glb-v1","terrain-glb-v2","imagery-display-v1","roads-display-v1","buildings-display-v1","water-display-v1","street-pmtiles-v1","land-cover-display-v1","ground-delta-display-v1","ground-glb-v1","radar-display-v1"]}
+        recipe: {"type":"string","enum":["terrain-glb-v1","terrain-glb-v2","imagery-display-v1","roads-display-v1","buildings-display-v1","buildings-bin-v1","water-display-v1","street-pmtiles-v1","street-pmtiles-v2","land-cover-display-v1","ground-delta-display-v1","ground-glb-v1","radar-display-v1","terrain-dem-pmtiles-v1","deconstruct-masks-v1","exposure-grid-v1"]}
         inputs: {"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","required":["name","sha256"],"properties":{"name":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}}}
         sha256: {"type":"string","pattern":"^[0-9a-f]{64}$"}
         bytes: {"type":"integer","minimum":1,"maximum":33554432}
@@ -171,7 +171,7 @@ components:
             physicalAccuracy: {"type":"string"}
             axisOrder: {"type":"array","items":{"type":"string","enum":["east","up","south"]},"minItems":3,"maxItems":3,"description":"X east, Y up, Z south in metres."}
             verticalDatum: {"type":"string","const":"WGS84 ellipsoid"}
-            mediaType: {"type":"string","enum":["model/gltf-binary","application/json","application/vnd.pmtiles"]}
+            mediaType: {"type":"string","enum":["model/gltf-binary","application/json","application/vnd.pmtiles","application/octet-stream"]}
             retainUntil: {"type":"string","format":"date-time"}
             purpose: {$ref: '#/components/schemas/EnvironmentDisplayPurpose'}
     EnvironmentDisplayPurpose:
@@ -181,7 +181,7 @@ components:
         schema: {type: string, const: emad.geographic-derivative.v1}
         purpose: {type: string, const: visual-reference}
         purposeMeaning: {type: string}
-        representation: {type: string, enum: [display-glb, display-layer-json, display-pmtiles]}
+        representation: {type: string, enum: [display-glb, display-layer-json, display-pmtiles, display-buildings-bin, display-exposure-bin]}
         recipe: {type: string}
         toolchainSha256: {type: string, pattern: '^[0-9a-f]{64}$'}
         units: {type: string, const: metre}

@@ -24,6 +24,7 @@ import {
 
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { paintSnapshot } from './displaySnapshots'
+import { applyMapProjection, type MapProjectionMode } from './terrainController'
 
 const RIYADH_CENTER: [number, number] = [46.676, 24.712]
 
@@ -635,6 +636,7 @@ export interface MapCanvasProps {
    * and zoom, which is the one thing a zoom button must not do.
    */
   cameraRef?: Ref<MapCameraHandle>
+  projection?: MapProjectionMode
 }
 
 /** The camera controls the edge toolbar exposes. */
@@ -668,6 +670,7 @@ export function MapCanvas({
   onSelect,
   onMeasurePoint,
   cameraRef,
+  projection = 'mercator',
 }: MapCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const pointSnapshots = useRef<Record<string,FeatureCollection>>({})
@@ -724,7 +727,7 @@ export function MapCanvas({
         attributionControl: { compact: true },
       })
 
-      map.addControl(new maplibregl.NavigationControl({ showCompass: true }), 'top-right')
+      map.addControl(new maplibregl.NavigationControl({ showCompass: true, visualizePitch: true }), 'top-right')
       map.addControl(new maplibregl.ScaleControl({ maxWidth: 120, unit: 'metric' }), 'bottom-left')
       const reportBounds=()=>{const b=map!.getBounds();const west=Math.max(-180,b.getWest()),east=Math.min(180,b.getEast()),south=Math.max(-85,b.getSouth()),north=Math.min(85,b.getNorth());if(east>west&&north>south)viewportRef.current?.([west,south,east,north].map(v=>v.toFixed(5)).join(','))}
       map.on('moveend',reportBounds)
@@ -948,6 +951,12 @@ map.on('load', () => {
       duration: 650,
     })
   }, [ready, selected, tracks, assets])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!ready || !map) return
+    applyMapProjection(map, projection)
+  }, [ready, projection])
 
 return (
     <div

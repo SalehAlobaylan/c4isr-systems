@@ -420,9 +420,121 @@ class RoadImpactAnalyzer:
             "compoundRouteSevered": compound_severed,
         }
 
+    def export_network_graph(self, *, max_edges: int = 2400) -> dict[str, Any]:
+        """Export bounded WGS84 + ENU road graph and emergency corridor pairs for client outage solver."""
+        priority = {"motorway": 5, "trunk": 4, "primary": 3, "secondary": 2, "tertiary": 1}
+        if len(self.edges) > max_edges:
+            kept_edges = sorted(
+                self.edges,
+                key=lambda ed: (priority.get(ed.highway, 0), ed.length_m),
+                reverse=True,
+            )[:max_edges]
+        else:
+            kept_edges = list(self.edges)
+
+        node_ids: set[int] = set()
+        for ed in kept_edges:
+            node_ids.add(ed.u)
+            node_ids.add(ed.v)
+
+        ordered_nodes = sorted(node_ids)
+        # Find largest connected component among kept_edges so exported corridor pairs are always connected
+        adj_kept: dict[int, list[int]] = {}
+        for ed in kept_edges:
+            adj_kept.setdefault(ed.u, []).append(ed.v)
+            adj_kept.setdefault(ed.v, []).append(ed.u)
+        visited: set[int] = set()
+        largest_comp: list[int] = []
+        for seed in ordered_nodes:
+            if seed in visited:
+                continue
+            comp: list[int] = []
+            stack = [seed]
+            visited.add(seed)
+            while stack:
+                cur = stack.pop()
+                comp.append(cur)
+                for nb in adj_kept.get(cur, ()):
+                    if nb not in visited:
+                        visited.add(nb)
+                        stack.append(nb)
+            if len(comp) > len(largest_comp):
+                largest_comp = comp
+
+        remap = {old: idx for idx, old in enumerate(ordered_nodes)}
+        e_arr = np.array([self.nodes[nid][0] for nid in ordered_nodes], dtype=np.float64) if ordered_nodes else np.zeros(0)
+        n_arr = np.array([self.nodes[nid][1] for nid in ordered_nodes], dtype=np.float64) if ordered_nodes else np.zeros(0)
+        lon_arr, lat_arr = self.env.enu_to_lonlat_fast(e_arr, n_arr) if ordered_nodes else (np.zeros(0), np.zeros(0))
+
+        nodes_out = [
+            {
+                "id": remap[nid],
+                "east": round(float(e_arr[k]), 2),
+                "north": round(float(n_arr[k]), 2),
+                "lon": round(float(lon_arr[k]), 6),
+                "lat": round(float(lat_arr[k]), 6),
+            }
+            for k, nid in enumerate(ordered_nodes)
+        ]
+        edges_out = [
+            {
+                "id": ed.edge_id,
+                "u": remap[ed.u],
+                "v": remap[ed.v],
+                "lengthM": round(float(ed.length_m), 2),
+                "travelS": round(float(ed.travel_s), 3),
+                "highway": ed.highway,
+                "name": ed.name,
+                "sourceId": ed.source_id,
+            }
+            for ed in kept_edges
+        ]
+
+        # Build up to 2 representative emergency corridor node pairs inside the largest connected subgraph component
+        pairs_out: list[dict[str, Any]] = []
+        sub_main = largest_comp if len(largest_comp) >= 2 else [nid for nid in self._main_nodes if nid in remap]
+        if len(sub_main) >= 2:
+            sub_idx = np.asarray(sub_main, dtype=np.int32)
+            ne = self._node_e[sub_idx]
+            nn = self._node_n[sub_idx]
+            w_node = int(sub_main[int(np.argmin(ne))])
+            e_node = int(sub_main[int(np.argmax(ne))])
+            s_node = int(sub_main[int(np.argmin(nn))])
+            n_node = int(sub_main[int(np.argmax(nn))])
+            if w_node != e_node:
+                pairs_out.append({
+                    "id": "east-west",
+                    "name": "West-to-East Emergency Corridor",
+                    "startNode": remap[w_node],
+                    "goalNode": remap[e_node],
+                })
+            if s_node != n_node:
+                pairs_out.append({
+                    "id": "south-north",
+                    "name": "South-to-North Arterial",
+                    "startNode": remap[s_node],
+                    "goalNode": remap[n_node],
+                })
+
+        return {
+            "origin": list(self.env.origin),
+            "boundsWgs84": [round(float(v), 6) for v in self.env.bounds_wgs84],
+            "nodes": nodes_out,
+            "edges": edges_out,
+            "pairs": pairs_out,
+        }
+
 
 def get_road_analyzer(env: EnvironmentModel) -> RoadImpactAnalyzer:
     """Lazy-cached per-environment road graph builder."""
+    lock = getattr(env, "_cache_lock", None)
+    if lock is not None:
+        with lock:
+            cached = getattr(env, "_road_impact_analyzer", None)
+            if cached is None:
+                cached = RoadImpactAnalyzer(env)
+                setattr(env, "_road_impact_analyzer", cached)
+            return cached
     cached = getattr(env, "_road_impact_analyzer", None)
     if cached is None:
         cached = RoadImpactAnalyzer(env)

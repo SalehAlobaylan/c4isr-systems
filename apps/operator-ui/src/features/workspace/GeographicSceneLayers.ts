@@ -1,8 +1,9 @@
 import type {Feature, Geometry} from 'geojson'
 import {
-  BufferGeometry, ExtrudeGeometry, Float32BufferAttribute, Group, LineBasicMaterial, LineSegments, Mesh, MeshBasicMaterial,
-  NearestFilter, Path, Shape, SRGBColorSpace, Texture, Vector2, type Object3D,
+  BufferGeometry, Float32BufferAttribute, Group, LineBasicMaterial, LinearFilter, LinearMipmapLinearFilter, LineSegments, Mesh, MeshBasicMaterial,
+  NearestFilter, SRGBColorSpace, Texture, type Object3D,
 } from 'three'
+import {buildBatchedSceneBuildings} from './BuildingRenderer'
 
 export type VectorLayer = 'roads' | 'buildings' | 'water'
 export type SceneLayer = 'imagery' | 'land-cover' | 'ground-delta' | 'radar' | VectorLayer
@@ -71,7 +72,37 @@ export function localGroundCoordinates(origin: number[], longitude: number, lati
   return [east, -north]
 }
 
-export async function makeOpticalLayer(data: Pick<OpticalDisplay, 'bounds' | 'width' | 'height' | 'texture'>, terrain: Object3D, frame: Record<string, unknown>, signal: AbortSignal) {
+const terrainDeltaGeoCache = new WeakMap<BufferGeometry, Float32Array>()
+
+/**
+ * Computes and caches `[lon - origin[0], lat - origin[1]]` per vertex once on
+ * each terrain mesh geometry so multiple optical/scientific overlays share the
+ * base geometry without cloning or repeating geodetic inversions.
+ */
+export function ensureTerrainGeographicUVs(terrain: Object3D, origin: number[]) {
+  terrain.traverse(object => {
+    if (!(object instanceof Mesh)) return
+    const geometry = object.geometry as BufferGeometry
+    if (terrainDeltaGeoCache.has(geometry) && geometry.getAttribute('uv')) return
+    const positions = geometry.getAttribute('position')
+    const delta = new Float32Array(2 * positions.count)
+    for (let i = 0; i < positions.count; i++) {
+      const [lon, lat] = geographicCoordinates(origin, positions.getX(i), positions.getY(i), positions.getZ(i))
+      delta[i * 2] = lon - origin[0]
+      delta[i * 2 + 1] = lat - origin[1]
+    }
+    terrainDeltaGeoCache.set(geometry, delta)
+    geometry.setAttribute('uv', new Float32BufferAttribute(delta, 2))
+  })
+}
+
+export async function makeOpticalLayer(
+  data: Pick<OpticalDisplay, 'bounds' | 'width' | 'height' | 'texture'>,
+  terrain: Object3D,
+  frame: Record<string, unknown>,
+  signal: AbortSignal,
+  options?: { filter?: 'linear' | 'nearest'; maxAnisotropy?: number },
+) {
   const origin = frame.origin
   if (!Array.isArray(origin) || origin.length !== 3 || !origin.every(Number.isFinite)) throw new Error('The imagery frame is unavailable.')
   const packed = Uint8Array.from(atob(data.texture), value => value.charCodeAt(0))
@@ -81,34 +112,46 @@ export async function makeOpticalLayer(data: Pick<OpticalDisplay, 'bounds' | 'wi
     signal.throwIfAborted()
     throw new Error('The imagery pixels differ from the declared grid.')
   }
+  const [west, south, east, north] = data.bounds
+  const spanLon = Math.max(east - west, 1e-9)
+  const spanLat = Math.max(north - south, 1e-9)
+  ensureTerrainGeographicUVs(terrain, origin)
+
   const texture = new Texture(bitmap)
   texture.colorSpace = SRGBColorSpace
   texture.flipY = false
-  texture.minFilter = NearestFilter
-  texture.magFilter = NearestFilter
-  texture.generateMipmaps = false
+  if (options?.filter === 'linear') {
+    texture.minFilter = LinearMipmapLinearFilter
+    texture.magFilter = LinearFilter
+    texture.generateMipmaps = true
+    if (options.maxAnisotropy && options.maxAnisotropy > 1) {
+      texture.anisotropy = Math.min(8, options.maxAnisotropy)
+    }
+  } else {
+    texture.minFilter = NearestFilter
+    texture.magFilter = NearestFilter
+    texture.generateMipmaps = false
+  }
+  texture.repeat.set(1 / spanLon, 1 / spanLat)
+  texture.offset.set((origin[0] - west) / spanLon, (origin[1] - south) / spanLat)
   texture.needsUpdate = true
-  const material = new MeshBasicMaterial({map: texture, alphaTest: .5, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1})
+
+  const material = new MeshBasicMaterial({
+    map: texture,
+    alphaTest: .5,
+    transparent: true,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  })
   const group = new Group()
-  const [west, south, east, north] = data.bounds
   terrain.traverse(object => {
     if (!(object instanceof Mesh)) return
-    const geometry = object.geometry.clone() as BufferGeometry
-    geometry.deleteAttribute('normal')
-    const positions = geometry.getAttribute('position')
-    const uv = new Float32Array(2 * positions.count)
-    for (let i = 0; i < positions.count; i++) {
-      const [lon, lat] = geographicCoordinates(origin, positions.getX(i), positions.getY(i), positions.getZ(i))
-      uv[i * 2] = (lon - west) / (east - west)
-      uv[i * 2 + 1] = (lat - south) / (north - south)
-    }
-    geometry.setAttribute('uv', new Float32BufferAttribute(uv, 2))
-    const mesh = new Mesh(geometry, material)
+    const mesh = new Mesh(object.geometry, material)
     mesh.renderOrder = 1
     group.add(mesh)
   })
   return {object: group, dispose() {
-    for (const mesh of group.children) (mesh as Mesh).geometry.dispose()
     material.dispose()
     texture.dispose()
     bitmap.close()
@@ -134,27 +177,7 @@ export function pickPolygon(features: SceneFeature[], lon: number, lat: number) 
 }
 
 export function makeBuildingVolumes(features: SceneFeature[]) {
-  const group = new Group()
-  const material = new MeshBasicMaterial({color: 0xcaa872, transparent: true, opacity: .62})
-  for (const feature of features) {
-    const {geometry, paths, properties} = feature
-    const metres = properties.height.metres
-    if (properties.height.kind !== 'source-tag' || !metres || geometry.type !== 'Polygon' ||
-      paths.length !== geometry.coordinates.length || paths.some(path => path[0][0] !== path.at(-1)![0] || path[0][2] !== path.at(-1)![2])) continue
-    const [outer, ...holes] = paths.map(path => path.map(([east, , south]) => new Vector2(east, -south)))
-    const shape = new Shape(outer)
-    shape.holes = holes.map(ring => new Path(ring))
-    const solid = new ExtrudeGeometry(shape, {depth: metres, bevelEnabled: false})
-    solid.rotateX(-Math.PI / 2)
-    const mesh = new Mesh(solid, material)
-    const ring = paths[0]
-    mesh.position.y = ring.reduce((sum, point) => sum + point[1], 0) / ring.length
-    group.add(mesh)
-  }
-  return {object: group, count: group.children.length, dispose() {
-    for (const child of group.children) (child as Mesh).geometry.dispose()
-    material.dispose()
-  }}
+  return buildBatchedSceneBuildings(features, {opacity: .72})
 }
 
 export function makeVectorLayer(features: SceneFeature[], color: number) {

@@ -64,7 +64,7 @@
   .ux-page-heading p { margin-top:6px; color:var(--emad-text-secondary); max-width:760px; }
   .ux-kicker { font-size:12px; color:var(--emad-link); font-weight:600; margin-bottom:6px; }
   .ux-actions { margin-left:auto; display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
-  .ux-button { min-height:36px; display:inline-flex; align-items:center; justify-content:center; gap:8px; padding:7px 12px; border:1px solid var(--emad-border-subtle); border-radius:5px; background:var(--emad-surface-panel); text-decoration:none; font-size:13px; font-weight:500; cursor:pointer; }
+  .ux-button { min-height:36px; display:inline-flex; align-items:center; justify-content:center; gap:8px; padding:7px 12px; border:1px solid var(--emad-border-subtle); border-radius:5px; background:var(--emad-surface-panel); color:var(--emad-text-primary); text-decoration:none; font-size:13px; font-weight:500; cursor:pointer; }
   .ux-button:hover { background:var(--emad-surface-hover); }
   .ux-button[aria-pressed=true],.ux-button[data-primary=true] { background:var(--emad-surface-nav); color:var(--emad-text-on-dark); border-color:var(--emad-surface-nav); }
   .ux-button:disabled { cursor:not-allowed; opacity:.5; }

@@ -25,6 +25,13 @@ export type QuickCommandId =
   | 'imagery'
   | 'measure'
   | 'area'
+  | 'exposure'
+  | 'outage'
+  | 'cutout'
+  | 'deconstruct'
+  | 'toggle3d'
+  | 'globe'
+  | 'dark'
   | 'focus'
   | 'world'
   | 'shortcuts'
@@ -163,6 +170,13 @@ const ALL_COMMANDS: Array<QuickCommandMatch & { keywords: string; permission?: s
   { id: 'imagery', label: 'Imagery & analysis workbench', hint: 'Compare Sentinel-2 captures & NDVI', keywords: 'imagery sentinel satellite ndvi compare', permission: 'sources.read' },
   { id: 'measure', label: 'Measure geodesic distance', hint: 'Click points on the map to measure', shortcut: 'T', keywords: 'measure distance ruler length' },
   { id: 'area', label: 'Draw study polygon', hint: 'Sketch an exact analytical area on the map', shortcut: 'T', keywords: 'draw polygon area study sketch' },
+  { id: 'exposure', label: 'Iso-Exposure Probe', hint: 'Toggle cursor & click-to-pin population/risk ring', shortcut: 'E', keywords: 'exposure probe risk radius population pin' },
+  { id: 'outage', label: 'Outage Rerouting & C2', hint: 'Simulate corridor severance & Dijkstra detours', shortcut: 'O', keywords: 'outage reroute corridor dijkstra c2 graph' },
+  { id: 'cutout', label: 'Lift AOI to 3D Cutout', hint: 'Open extruded 3D geological relief cutout modal', keywords: '3d cutout aoi geological relief modal' },
+  { id: 'deconstruct', label: 'Deconstruct Map Strata (CSS-3D)', hint: 'Explode active map layers into stacked plates', keywords: 'deconstruct strata layers stack biome css3d' },
+  { id: 'toggle3d', label: 'Toggle 3D Tilted View', hint: 'Switch between 2D top-down and 3D buildings', keywords: '3d pitch tilt buildings extrusion' },
+  { id: 'globe', label: 'Toggle 3D Globe Projection', hint: 'Switch between flat Mercator and 3D Globe', shortcut: 'G', keywords: 'globe mercator projection sphere atmosphere' },
+  { id: 'dark', label: 'Toggle Tactical Dark Basemap', hint: 'Switch between Tactical Dark and Quiet/Reference', keywords: 'dark tactical basemap theme offline' },
   { id: 'focus', label: 'Toggle Focus Map', hint: 'Hide or restore panels and rail', shortcut: 'F', keywords: 'focus clean fullscreen map hide' },
   { id: 'world', label: 'Reset scope to World', hint: 'Clear region/polygon filter and zoom out', keywords: 'world reset global clear area' },
   { id: 'shortcuts', label: 'Keyboard shortcuts', hint: 'View all map hotkeys', shortcut: '?', keywords: 'shortcuts keys help hotkeys' },

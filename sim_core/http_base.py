@@ -53,8 +53,12 @@ def serve_three_vendor(req_path: str) -> tuple[int, str, bytes] | None:
     if not req_path.startswith("/vendor/three/"):
         return None
     rel = req_path[len("/vendor/three/") :]
+    if not rel or ".." in rel:
+        return int(HTTPStatus.FORBIDDEN), "text/plain; charset=utf-8", b"Forbidden"
     target = (THREE_ROOT / rel).resolve()
-    if not str(target).startswith(str(THREE_ROOT.resolve())):
+    try:
+        target.relative_to(THREE_ROOT.resolve())
+    except ValueError:
         return int(HTTPStatus.FORBIDDEN), "text/plain; charset=utf-8", b"Forbidden"
     return file_response(target, "application/javascript")
 

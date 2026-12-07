@@ -262,7 +262,7 @@ func (s Service) listAssets(w http.ResponseWriter, r *http.Request) {
 func (s Service) visibleAssets(ctx context.Context, after, layer, source string, limit int) (page[Asset], error) {
 	out := page[Asset]{Items: []Asset{}}
 	for len(out.Items) <= limit {
-		rows, err := db.Scoped(s.Pool).Query(ctx, assetSelect()+`WHERE id>$1 AND state='READY' AND retain_until>clock_timestamp() AND document#>>'{representation,format}' NOT IN ('release-zip','display-glb','display-layer-json','display-pmtiles') AND ($2='' OR document#>>'{representation,layer}'=$2) AND ($3='' OR source_id=$3) ORDER BY id LIMIT 100`, after, layer, source)
+		rows, err := db.Scoped(s.Pool).Query(ctx, assetSelect()+`WHERE id>$1 AND state='READY' AND retain_until>clock_timestamp() AND document#>>'{representation,format}' NOT IN ('release-zip','display-glb','display-layer-json','display-pmtiles','display-buildings-bin','display-exposure-bin') AND ($2='' OR document#>>'{representation,layer}'=$2) AND ($3='' OR source_id=$3) ORDER BY id LIMIT 100`, after, layer, source)
 		if err != nil {
 			return out, err
 		}

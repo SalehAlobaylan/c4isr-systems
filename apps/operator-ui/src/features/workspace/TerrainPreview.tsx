@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState} from 'react'
-import {Box3, BufferGeometry, DirectionalLight, HemisphereLight, Mesh, type Object3D, PerspectiveCamera, Points, PointsMaterial, Raycaster, Scene, Sphere, Vector2, Vector3, WebGLRenderer} from 'three'
+import {ACESFilmicToneMapping, Box3, BufferGeometry, DirectionalLight, HemisphereLight, Mesh, type Object3D, PerspectiveCamera, Points, PointsMaterial, Raycaster, Scene, Sphere, Vector2, Vector3, WebGLRenderer} from 'three'
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js'
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js'
 import {CSS2DObject, CSS2DRenderer} from 'three/addons/renderers/CSS2DRenderer.js'
@@ -19,7 +19,7 @@ function releaseMesh(scene: Object3D) {
 }
 
 type Overlay = {layer: SceneLayer; display: Display}
-type Runtime = {world: Scene; terrain: Object3D; render: () => void; hits: Map<string, ReturnType<typeof makeVectorLayer>>}
+type Runtime = {world: Scene; terrain: Object3D; render: () => void; hits: Map<string, ReturnType<typeof makeVectorLayer>>; maxAnisotropy: number}
 type PreviewProps = {
   display: Display; overlays?: Overlay[]; selection?: string;
   roadFocus?: string;
@@ -100,7 +100,7 @@ export function GeographicScene({display, overlays = [], selection, roadFocus, o
     async function load() {
       const bytes = await fetchDisplayBytes(source, display, loadSignal)
       try {
-        renderer = new WebGLRenderer({antialias: false, powerPreference: 'high-performance'})
+        renderer = new WebGLRenderer({antialias: true, powerPreference: 'high-performance'})
       } catch {
         throw new Error('3D terrain requires WebGL 2. Release details are available above.')
       }
@@ -118,9 +118,9 @@ export function GeographicScene({display, overlays = [], selection, roadFocus, o
       const camera = new PerspectiveCamera(45, 1, extent.radius / 1000, extent.radius * 30)
       const canvas = renderer.domElement
       terrain = scene
-      // Geographic inspection keeps a predictable framebuffer on compact and
-      // high-DPI devices. Text and controls retain their native browser scale.
-      renderer.setPixelRatio(1)
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5))
+      renderer.toneMapping = ACESFilmicToneMapping
+      renderer.toneMappingExposure = 1.05
       renderer.setClearColor(0x14212a)
       canvas.tabIndex = 0
         canvas.setAttribute('aria-label', display.recipe === 'ground-glb-v1' ? 'Interactive modeled bare earth' : 'Interactive reference terrain')
@@ -226,7 +226,7 @@ export function GeographicScene({display, overlays = [], selection, roadFocus, o
       fit()
       if (frame) cancelAnimationFrame(frame)
       draw()
-      setRuntime({world, terrain: scene, render, hits})
+      setRuntime({world, terrain: scene, render, hits, maxAnisotropy: Math.min(8, renderer.capabilities.getMaxAnisotropy())})
       setStatus(display.recipe === 'ground-glb-v1' ? 'Verified modeled bare earth' : 'Verified reference terrain')
     }
 
@@ -356,7 +356,13 @@ function SceneOverlay({overlay, source, signal, runtime, selection, roadFocus, o
       }
       const data = layerFile.data as OpticalDisplay | EnrichmentDisplay | RadarDisplay | VectorDisplay
       const visual = layer === 'imagery' || layer === 'land-cover' || layer === 'ground-delta' || layer === 'radar'
-        ? await makeOpticalLayer(data as OpticalDisplay | EnrichmentDisplay | RadarDisplay, runtime.terrain, display.frame, loadSignal)
+        ? await makeOpticalLayer(
+            data as OpticalDisplay | EnrichmentDisplay | RadarDisplay,
+            runtime.terrain,
+            display.frame,
+            loadSignal,
+            {filter: layer === 'imagery' ? 'linear' : 'nearest', maxAnisotropy: runtime.maxAnisotropy},
+          )
         : makeVectorLayer((data as VectorDisplay).features, vectorColors[layer])
       if (loadSignal.aborted) { visual.dispose(); return }
       runtime.world.add(visual.object)

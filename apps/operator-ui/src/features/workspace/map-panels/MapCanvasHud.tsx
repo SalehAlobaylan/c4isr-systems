@@ -34,6 +34,15 @@ interface MapCanvasHudProps {
   onZoomIn: () => void
   onZoomOut: () => void
   onResetNorth: () => void
+  pitch?: number
+  buildings3D?: boolean
+  onToggle3D?: () => void
+  projection?: 'mercator' | 'globe'
+  onToggleProjection?: () => void
+  terrainAvailable?: boolean
+  terrainEnabled?: boolean
+  terrainActive?: boolean
+  onToggleTerrain?: () => void
 }
 
 export function MapCanvasHud({
@@ -58,7 +67,18 @@ export function MapCanvasHud({
   onZoomIn,
   onZoomOut,
   onResetNorth,
+  pitch,
+  buildings3D,
+  onToggle3D,
+  projection,
+  onToggleProjection,
+  terrainAvailable,
+  terrainEnabled,
+  terrainActive,
+  onToggleTerrain,
 }: MapCanvasHudProps) {
+  const is3D = (pitch ?? 0) >= 15 || Boolean(buildings3D)
+  const show3dControls = Boolean(onToggle3D || onToggleProjection || (terrainAvailable && onToggleTerrain))
   return (
     <>
       {cleanMap && (
@@ -166,6 +186,50 @@ export function MapCanvasHud({
             </span>
           </button>
         </div>
+
+        {show3dControls && (
+          <div className="map-hud-pill map-hud-pill--col" role="group" aria-label="Map 3D and projection modes">
+            {onToggle3D && (
+              <button
+                type="button"
+                aria-label={is3D ? 'Switch to 2D top-down view' : 'Switch to 3D tilted view'}
+                aria-pressed={is3D}
+                title={is3D ? '3D tilted view active (click for 2D top-down)' : 'Enable 3D tilted view and extruded buildings'}
+                onClick={onToggle3D}
+              >
+                <span className="font-mono text-xs font-semibold leading-none tracking-tighter">3D</span>
+              </button>
+            )}
+            {onToggleProjection && (
+              <button
+                type="button"
+                aria-label={projection === 'globe' ? 'Switch to flat Mercator projection' : 'Switch to 3D globe projection'}
+                aria-pressed={projection === 'globe'}
+                title={projection === 'globe' ? 'Globe projection active (click for flat Mercator)' : 'Switch to 3D globe projection'}
+                onClick={onToggleProjection}
+              >
+                <span className="font-mono text-xs font-semibold leading-none tracking-tighter">GLB</span>
+              </button>
+            )}
+            {terrainAvailable && onToggleTerrain && (
+              <button
+                type="button"
+                aria-label={terrainEnabled ? 'Disable 3D terrain relief' : 'Enable 3D terrain relief'}
+                aria-pressed={Boolean(terrainEnabled)}
+                title={
+                  !terrainEnabled
+                    ? 'Enable 3D terrain relief'
+                    : terrainActive
+                      ? '3D terrain relief active (click to disable)'
+                      : '3D terrain relief armed (zoom in to z10+ to engage)'
+                }
+                onClick={onToggleTerrain}
+              >
+                <span className="font-mono text-xs font-semibold leading-none tracking-tighter">DEM</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </>
   )

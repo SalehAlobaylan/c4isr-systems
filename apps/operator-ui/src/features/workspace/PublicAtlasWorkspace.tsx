@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useInfiniteQuery, useQueries, useQuery } from '@tanstack/react-query'
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import type { Feature, FeatureCollection, Geometry, Position } from 'geojson'
@@ -38,6 +38,34 @@ import { readSharedView, readStudyArea } from './atlasState'
 import { projectContextStatus } from './contextLayerStatus'
 import { useCoverage } from './CoveragePanel'
 import { fetchDisplayBytes, readSceneFeature } from './displayBytes'
+import { localGroundCoordinates, type SceneFeature } from './GeographicSceneLayers'
+import type { ElevatedDeckSpec } from '@/components/map/elevatedDeckLayer'
+import type { StreamingPMTilesDescriptor } from './streetMap'
+import type { MapProjectionMode, TerrainControllerStatus } from '@/components/map/terrainController'
+import type { WindFieldSlice } from '@/components/map/windStreamlines.worker'
+import {
+  computeIsoExposureProbe,
+  parseExposureGridBin,
+  synthesizeExposureGrid,
+  type ExposureChannel,
+  type ExposureGridData,
+  type IsoExposureResult,
+} from '@/workers/exposureGrid.worker'
+import {
+  buildViewportTacticalGraph,
+  evaluateOutage,
+  outageGraphToFeatureCollection,
+} from '@/lib/outageGraph'
+import { extractSensorFeedsFromFeatures } from '@/lib/sensorMedia'
+import type { DeconstructPlate, DeconstructSitingSite } from './BiomeDeconstructor'
+const AoiCutoutModal = lazy(() => import('./AoiCutoutModal').then((m) => ({ default: m.AoiCutoutModal })))
+const BiomeDeconstructor = lazy(() => import('./BiomeDeconstructor').then((m) => ({ default: m.BiomeDeconstructor })))
+const ExposureProbeOverlay = lazy(() =>
+  import('./map-panels/ExposureProbeOverlay').then((m) => ({ default: m.ExposureProbeOverlay })),
+)
+const OutageTelemetryDock = lazy(() =>
+  import('./map-panels/OutageTelemetryDock').then((m) => ({ default: m.OutageTelemetryDock })),
+)
 import { MapWorkbenches } from './MapWorkbenches'
 import { dateLabel, useWorkspacePreference } from './preferences'
 import { ReferenceDepthPanel } from './ReferenceDepthPanel'
@@ -57,6 +85,7 @@ import { MapCanvasHud } from './map-panels/MapCanvasHud'
 import { MapContextMenu, type MapContextMenuTarget } from './map-panels/MapContextMenu'
 import { MapDiscoveryBanner } from './map-panels/MapDiscoveryBanner'
 import { MapDrawer, type FullPageDestination } from './map-panels/MapDrawer'
+import { MapLensDock } from './map-panels/MapLensDock'
 import { MapRail } from './map-panels/MapRail'
 import { MapScopeBar, summarizeCoverageReadiness } from './map-panels/MapScopeBar'
 import { MapShortcutsDialog } from './map-panels/MapShortcutsDialog'
@@ -187,9 +216,11 @@ export function PublicAtlasWorkspace() {
     validCamera,
   )
   const pointer = useRef<[number, number]>([camera.lng, camera.lat])
+  const analyticalPointerRef = useRef<((p: [number, number]) => void) | null>(null)
   const updatePointer = useCallback((p: [number, number]) => {
     pointer.current = p
     if (coordinateLabel.current) coordinateLabel.current.textContent = 'Pointer · ' + pointerLabel(p)
+    analyticalPointerRef.current?.(p)
   }, [])
 
   const regionID = activeScope?.area.geography?.regionId ?? analyst.input?.area.regionId ?? ''
@@ -198,11 +229,63 @@ export function PublicAtlasWorkspace() {
     defaultLayers,
     (v): v is AtlasLayer[] => Array.isArray(v) && v.length <= 9 && v.every((k) => k in layerInfo),
   )
-  const [basemap, setBasemap] = useWorkspacePreference<'streets' | 'quiet' | 'reference'>(
+  const [basemap, setBasemap] = useWorkspacePreference<'streets' | 'quiet' | 'reference' | 'tactical-dark'>(
     'atlas-basemap',
     'quiet',
-    (v): v is 'streets' | 'quiet' | 'reference' => ['streets', 'quiet', 'reference'].includes(String(v)),
+    (v): v is 'streets' | 'quiet' | 'reference' | 'tactical-dark' =>
+      ['streets', 'quiet', 'reference', 'tactical-dark'].includes(String(v)),
   )
+  const [projection, setProjection] = useWorkspacePreference<MapProjectionMode>(
+    'atlas-projection',
+    'mercator',
+    (v): v is MapProjectionMode => v === 'mercator' || v === 'globe',
+  )
+  const [buildings3D, setBuildings3D] = useWorkspacePreference<boolean>(
+    'atlas-buildings-3d',
+    false,
+    (v): v is boolean => typeof v === 'boolean',
+  )
+  const [terrainEnabled, setTerrainEnabled] = useWorkspacePreference<boolean>(
+    'atlas-terrain-enabled',
+    true,
+    (v): v is boolean => typeof v === 'boolean',
+  )
+  const [terrainStatus, setTerrainStatus] = useState<TerrainControllerStatus>()
+  const [deconstructOpen, setDeconstructOpen] = useState(false)
+  const [deconstructPlates, setDeconstructPlates] = useState<DeconstructPlate[]>([])
+  const [deconstructSites, setDeconstructSites] = useState<DeconstructSitingSite[]>([])
+  const [aoiCutoutOpen, setAoiCutoutOpen] = useState(false)
+  const [activeWindField, setActiveWindField] = useState<WindFieldSlice | null>(null)
+  const [isoExposureActive, setIsoExposureActive] = useState(false)
+  const [exposureChannel, setExposureChannel] = useState<ExposureChannel>('population')
+  const [exposureTarget, setExposureTarget] = useState<number>(10000)
+  const [exposureResult, setExposureResult] = useState<IsoExposureResult | null>(null)
+  const [exposureDisplayGrid, setExposureDisplayGrid] = useState<ExposureGridData | null>(null)
+  const [probePinnedAt, setProbePinnedAt] = useState<[number, number] | null>(null)
+  const probePinnedRef = useRef<[number, number] | null>(null)
+  probePinnedRef.current = probePinnedAt
+  const [outageGraphActive, setOutageGraphActive] = useState(false)
+  const [severedEdges, setSeveredEdges] = useState<Set<number>>(() => new Set())
+  const [deconstructBusy, setDeconstructBusy] = useState(false)
+  const deconstructCapturingRef = useRef(false)
+  const deconstructAbortRef = useRef<AbortController | null>(null)
+  useEffect(() => () => deconstructAbortRef.current?.abort(), [])
+
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const slice = (event as CustomEvent<WindFieldSlice | null>).detail ?? null
+      setActiveWindField(slice)
+      if (slice && slice.longitudes.length >= 2 && slice.latitudes.length >= 2) {
+        const w = Math.min(...slice.longitudes)
+        const e = Math.max(...slice.longitudes)
+        const s = Math.min(...slice.latitudes)
+        const n = Math.max(...slice.latitudes)
+        cameraRef.current?.fitBounds([w, s, e, n])
+      }
+    }
+    window.addEventListener('emad:project-wind', handler)
+    return () => window.removeEventListener('emad:project-wind', handler)
+  }, [])
   const [bookmarks, setBookmarks] = useWorkspacePreference<MapBookmark[]>(
     'atlas-bookmarks',
     [],
@@ -332,6 +415,9 @@ export function PublicAtlasWorkspace() {
     if (shared) {
       setCamera(shared.camera)
       setLayers(shared.layers)
+      if (shared.projection) setProjection(shared.projection)
+      if (shared.buildings3D !== undefined) setBuildings3D(shared.buildings3D)
+      if (shared.terrainEnabled !== undefined) setTerrainEnabled(shared.terrainEnabled)
       cameraRef.current?.restore(shared.camera)
     }
   }, [search.mapState])
@@ -605,6 +691,247 @@ export function PublicAtlasWorkspace() {
     [display, layers.join(',')],
   )
 
+  const analyticalBounds = useMemo<[number, number, number, number]>(
+    () =>
+      boundsOf(exactSelection ?? sketchArea ?? scope) ??
+      viewport ?? [camera.lng - 0.12, camera.lat - 0.12, camera.lng + 0.12, camera.lat + 0.12],
+    [exactSelection, sketchArea, scope, viewport, camera.lng, camera.lat],
+  )
+
+  const synthesizedExposureGrid = useMemo(() => {
+    if (!isoExposureActive || exposureDisplayGrid) return null
+    const allFeatures = Object.values(rendered).flatMap((fc) => fc?.features ?? [])
+    return synthesizeExposureGrid(analyticalBounds, allFeatures)
+  }, [isoExposureActive, exposureDisplayGrid, analyticalBounds, rendered])
+
+  const activeExposureGrid = exposureDisplayGrid ?? synthesizedExposureGrid
+  const exposureWorkerRef = useRef<Worker | null>(null)
+  const exposureSeqRef = useRef(0)
+  const exposureInFlightRef = useRef(false)
+  const exposurePendingRef = useRef<[number, number] | null>(null)
+  const exposureRafRef = useRef(0)
+  const exposureParamsRef = useRef({ target: exposureTarget, channel: exposureChannel })
+  exposureParamsRef.current = { target: exposureTarget, channel: exposureChannel }
+
+  useEffect(() => {
+    if (!isoExposureActive) {
+      if (exposureRafRef.current) {
+        cancelAnimationFrame(exposureRafRef.current)
+        exposureRafRef.current = 0
+      }
+      exposureInFlightRef.current = false
+      exposurePendingRef.current = null
+      exposureWorkerRef.current?.terminate()
+      exposureWorkerRef.current = null
+      setExposureResult(null)
+      return
+    }
+    if (typeof Worker !== 'undefined' && !exposureWorkerRef.current) {
+      try {
+        const worker = new Worker(new URL('../../workers/exposureGrid.worker.ts', import.meta.url), {
+          type: 'module',
+        })
+        worker.onmessage = (event: MessageEvent<{ seq: number; result: IsoExposureResult } | IsoExposureResult>) => {
+          const payload = event.data
+          const seq = 'seq' in payload ? payload.seq : exposureSeqRef.current
+          const result = 'result' in payload ? payload.result : payload
+          exposureInFlightRef.current = false
+          if (seq === exposureSeqRef.current) {
+            setExposureResult(result)
+          }
+          const queued = exposurePendingRef.current
+          if (queued) {
+            exposurePendingRef.current = null
+            const nextSeq = ++exposureSeqRef.current
+            exposureInFlightRef.current = true
+            worker.postMessage({
+              kind: 'probe',
+              seq: nextSeq,
+              lng: queued[0],
+              lat: queued[1],
+              targetValue: exposureParamsRef.current.target,
+              channel: exposureParamsRef.current.channel,
+            })
+          }
+        }
+        worker.onerror = () => {
+          exposureInFlightRef.current = false
+          exposureWorkerRef.current?.terminate()
+          exposureWorkerRef.current = null
+        }
+        exposureWorkerRef.current = worker
+      } catch {
+        exposureWorkerRef.current = null
+      }
+    }
+    return () => {
+      if (exposureRafRef.current) {
+        cancelAnimationFrame(exposureRafRef.current)
+        exposureRafRef.current = 0
+      }
+      exposureInFlightRef.current = false
+      exposurePendingRef.current = null
+      exposureWorkerRef.current?.terminate()
+      exposureWorkerRef.current = null
+    }
+  }, [isoExposureActive])
+
+  useEffect(() => {
+    if (isoExposureActive && activeExposureGrid && exposureWorkerRef.current) {
+      exposureInFlightRef.current = false
+      exposureWorkerRef.current.postMessage({ kind: 'set-grid', grid: activeExposureGrid })
+    }
+  }, [isoExposureActive, activeExposureGrid])
+
+  const probeExposureAt = useCallback(
+    (p: [number, number]) => {
+      if (!isoExposureActive || !activeExposureGrid) return
+      if (!exposureWorkerRef.current) {
+        setExposureResult(
+          computeIsoExposureProbe(activeExposureGrid, p[0], p[1], exposureTarget, exposureChannel),
+        )
+        return
+      }
+      exposurePendingRef.current = p
+      if (exposureRafRef.current) return
+      exposureRafRef.current = requestAnimationFrame(() => {
+        exposureRafRef.current = 0
+        const worker = exposureWorkerRef.current
+        if (!worker || exposureInFlightRef.current) return
+        const pt = exposurePendingRef.current
+        if (!pt) return
+        exposurePendingRef.current = null
+        const seq = ++exposureSeqRef.current
+        exposureInFlightRef.current = true
+        worker.postMessage({
+          kind: 'probe',
+          seq,
+          lng: pt[0],
+          lat: pt[1],
+          targetValue: exposureTarget,
+          channel: exposureChannel,
+        })
+      })
+    },
+    [isoExposureActive, activeExposureGrid, exposureTarget, exposureChannel],
+  )
+  analyticalPointerRef.current = isoExposureActive
+    ? (p) => {
+        if (!probePinnedRef.current) probeExposureAt(p)
+      }
+    : null
+
+  useEffect(() => {
+    if (!isoExposureActive) {
+      setProbePinnedAt(null)
+      return
+    }
+    if (activeExposureGrid) {
+      probeExposureAt(probePinnedAt ?? pointer.current)
+    }
+  }, [isoExposureActive, activeExposureGrid, probePinnedAt, probeExposureAt])
+
+  useEffect(() => {
+    setSeveredEdges(new Set())
+  }, [outageGraphActive, analyticalBounds[0], analyticalBounds[1], analyticalBounds[2], analyticalBounds[3]])
+
+  const cutoutBuildingFeatures = useMemo<SceneFeature[]>(() => {
+    if (!aoiCutoutOpen) return []
+    const origin = [
+      (analyticalBounds[0] + analyticalBounds[2]) * 0.5,
+      (analyticalBounds[1] + analyticalBounds[3]) * 0.5,
+      0,
+    ]
+    const out: SceneFeature[] = []
+    for (const f of [...(rendered.infrastructure?.features ?? []), ...(rendered.facilities?.features ?? [])].slice(0, 160)) {
+      if (f.geometry?.type !== 'Polygon' || !f.geometry.coordinates.length) continue
+      const props = (f.properties ?? {}) as Record<string, unknown>
+      const rawH = Number(props.heightM ?? props.height ?? props.levels)
+      const metres = Number.isFinite(rawH) && rawH > 0 ? (props.levels && !props.height ? rawH * 3.3 : rawH) : 14
+      const paths = f.geometry.coordinates.map((ring) =>
+        ring.map(([lon, lat]) => {
+          const [east, south] = localGroundCoordinates(origin, lon, lat)
+          return [east, 0, south]
+        }),
+      )
+      out.push({
+        type: 'Feature',
+        id: String(props.recordId ?? f.id ?? `cut-bld-${out.length}`),
+        geometry: f.geometry,
+        paths,
+        properties: {
+          sourceId: String(props.recordId ?? f.id ?? ''),
+          edition: 'retained',
+          product: 'atlas',
+          dataTime: '',
+          producer: 'emad',
+          tags: {},
+          height: { kind: Number.isFinite(rawH) && rawH > 0 ? 'source-tag' : 'unknown', metres },
+        },
+      })
+    }
+    return out
+  }, [aoiCutoutOpen, analyticalBounds, rendered.infrastructure, rendered.facilities])
+
+  const simActiveForDecks =
+    panels.panel === 'simulate' || panels.panel === 'coverage' || panels.panel === 'salvo'
+
+  const elevatedDecks = useMemo<ElevatedDeckSpec[]>(() => {
+    if (!simActiveForDecks) return []
+    const specs: ElevatedDeckSpec[] = []
+    for (const f of simOverlay.features) {
+      if (specs.length >= 6 || f.geometry?.type !== 'Polygon') continue
+      const kind = String((f.properties ?? {}).simKind ?? '')
+      if (kind !== 'protected-zone' && kind !== 'cov-asset-zone' && kind !== 'radar-range') continue
+      const ring = (f.geometry.coordinates[0] ?? []) as Array<[number, number]>
+      if (ring.length < 3) continue
+      specs.push({
+        id: String(f.id ?? `deck-${specs.length}`),
+        ring,
+        altitudeM: kind === 'radar-range' ? 240 : 160,
+        colorRgba: kind === 'radar-range' ? [0.22, 0.74, 0.97, 0.22] : [0.94, 0.4, 0.85, 0.28],
+      })
+    }
+    return specs
+  }, [simActiveForDecks, simOverlay])
+
+  const outageGraph = useMemo(
+    () => (outageGraphActive ? buildViewportTacticalGraph(analyticalBounds) : null),
+    [outageGraphActive, analyticalBounds],
+  )
+  const outageEvaluation = useMemo(
+    () => (outageGraph ? evaluateOutage(outageGraph, severedEdges) : null),
+    [outageGraph, severedEdges],
+  )
+  const toggleSeveredEdge = useCallback((edgeId: number) => {
+    setSeveredEdges((prev) => {
+      const next = new Set(prev)
+      if (next.has(edgeId)) next.delete(edgeId)
+      else next.add(edgeId)
+      return next
+    })
+  }, [])
+
+  const analyticalOverlay = useMemo<FeatureCollection>(() => {
+    const features: Feature[] = []
+    if (isoExposureActive && exposureResult) {
+      features.push(exposureResult.ringPolygon)
+      features.push(...exposureResult.spikesGeoJson.features)
+    }
+    if (outageGraphActive && outageGraph && outageEvaluation) {
+      features.push(...outageGraphToFeatureCollection(outageGraph, outageEvaluation).features)
+    }
+    return features.length ? { type: 'FeatureCollection', features } : empty
+  }, [isoExposureActive, exposureResult, outageGraphActive, outageGraph, outageEvaluation])
+
+  const sensorFeeds = useMemo(() => {
+    const features = [
+      ...Object.values(rendered).flatMap((fc) => fc?.features ?? []),
+      ...simOverlay.features,
+    ]
+    return extractSensorFeedsFromFeatures(features)
+  }, [rendered, simOverlay])
+
   useEffect(() => {
     if (paused && frozen?.key !== scopeKey) {
       setPaused(false)
@@ -799,14 +1126,84 @@ export function PublicAtlasWorkspace() {
       if (
         displayItem.releaseId !== wb.id ||
         displayItem.manifestSha256 !== wb.manifest ||
-        displayItem.recipe !== 'street-pmtiles-v1' ||
+        (displayItem.recipe !== 'street-pmtiles-v1' && displayItem.recipe !== 'street-pmtiles-v2') ||
         displayItem.state !== 'READY'
       ) {
         throw new Error('The retained street map is unavailable.')
       }
-      return { display: displayItem, bytes: await fetchDisplayBytes(api.environmentDisplayContent, displayItem, signal) }
+      const source: StreamingPMTilesDescriptor = {
+        kind: 'range',
+        displayId: displayItem.id,
+        etag: displayItem.sha256,
+        bytes: displayItem.bytes,
+        recipe: displayItem.recipe,
+        fetchRange: (offset, length, rangeSignal, etag) =>
+          api.environmentDisplayContentRange(displayItem.id, offset, length, etag ?? displayItem.sha256, rangeSignal),
+      }
+      return { display: displayItem, source }
     },
   })
+
+  const terrainDemQuery = useQuery({
+    queryKey: [...prefix, 'environment-terrain-dem', scopeKey, wb.id, wb.manifest],
+    enabled: environmentHandoff && !!wb.id && !!wb.manifest,
+    gcTime: 0,
+    retry: false,
+    refetchInterval: 30_000,
+    queryFn: async ({ signal }) => {
+      try {
+        const list = await api.environmentDisplays(wb.id!, undefined, signal)
+        const displayItem = list.items.find(
+          (d) =>
+            d.manifestSha256 === wb.manifest &&
+            d.recipe === 'terrain-dem-pmtiles-v1' &&
+            d.state === 'READY',
+        )
+        if (!displayItem) return null
+        const source: StreamingPMTilesDescriptor = {
+          kind: 'range',
+          displayId: displayItem.id,
+          etag: displayItem.sha256,
+          bytes: displayItem.bytes,
+          recipe: displayItem.recipe,
+          fetchRange: (offset, length, rangeSignal, etag) =>
+            api.environmentDisplayContentRange(displayItem.id, offset, length, etag ?? displayItem.sha256, rangeSignal),
+        }
+        return { display: displayItem, source }
+      } catch (err) {
+        if (signal.aborted) throw err
+        return null
+      }
+    },
+  })
+
+  useEffect(() => {
+    if (!isoExposureActive || !environmentHandoff || !wb.id || !wb.manifest) {
+      setExposureDisplayGrid(null)
+      return
+    }
+    const controller = new AbortController()
+    void (async () => {
+      try {
+        const list = await api.environmentDisplays(wb.id!, undefined, controller.signal)
+        const expDisplay = list.items.find(
+          (d) =>
+            d.manifestSha256 === wb.manifest &&
+            d.recipe === 'exposure-grid-v1' &&
+            d.state === 'READY',
+        )
+        if (!expDisplay || controller.signal.aborted) return
+        const raw = await fetchDisplayBytes(api.environmentDisplayContent, expDisplay, controller.signal)
+        if (controller.signal.aborted) return
+        if (raw.byteLength >= 52 && new TextDecoder().decode(new Uint8Array(raw, 0, 8)) === 'EMADEXP1') {
+          setExposureDisplayGrid(parseExposureGridBin(raw))
+        }
+      } catch {
+        if (!controller.signal.aborted) setExposureDisplayGrid(null)
+      }
+    })()
+    return () => controller.abort()
+  }, [isoExposureActive, environmentHandoff, wb.id, wb.manifest, api])
 
   const streetMap = streetID && streets.isSuccess ? streets.data : undefined
   useEffect(() => {
@@ -1125,7 +1522,10 @@ export function PublicAtlasWorkspace() {
     )) {
       if (value !== undefined) link.searchParams.set(key, value)
     }
-    link.searchParams.set('mapState', JSON.stringify({ camera, layers }))
+    link.searchParams.set(
+      'mapState',
+      JSON.stringify({ camera, layers, projection, buildings3D, terrainEnabled }),
+    )
     return link.href
   }
 
@@ -1372,6 +1772,108 @@ export function PublicAtlasWorkspace() {
     else openTool('investigations')
   }, [session.permissions, panels.hasDrawerOpen, panels.panel, tool, closeTool, openTool])
 
+  const handleToggleIsoExposure = useCallback(() => {
+    setIsoExposureActive((v) => {
+      const next = !v
+      if (next) setOutageGraphActive(false)
+      return next
+    })
+  }, [])
+
+  const handleProbeAt = useCallback((lng: number, lat: number) => {
+    setOutageGraphActive(false)
+    setIsoExposureActive(true)
+    setProbePinnedAt([lng, lat])
+  }, [])
+
+  const handleToggleOutageGraph = useCallback(() => {
+    setOutageGraphActive((v) => {
+      const next = !v
+      if (next) setIsoExposureActive(false)
+      return next
+    })
+  }, [])
+
+  const handleToggle3D = useCallback(() => {
+    const next = !(buildings3D || camera.pitch >= 15)
+    setBuildings3D(next)
+    cameraRef.current?.setPitch(next ? 48 : 0)
+  }, [buildings3D, camera.pitch, setBuildings3D])
+
+  const handleToggleProjection = useCallback(() => {
+    setProjection((p) => (p === 'globe' ? 'mercator' : 'globe'))
+  }, [setProjection])
+
+  const handleOpenDeconstruct = useCallback(() => {
+    if (deconstructCapturingRef.current) return
+    deconstructCapturingRef.current = true
+    setDeconstructBusy(true)
+    deconstructAbortRef.current?.abort()
+    const controller = new AbortController()
+    deconstructAbortRef.current = controller
+    const timeout = setTimeout(() => controller.abort(), 15_000)
+    void (async () => {
+      try {
+        if (environmentHandoff && wb.id && wb.manifest) {
+          const list = await api.environmentDisplays(wb.id, undefined, controller.signal)
+          const deconDisplay = list.items.find(
+            (d) =>
+              d.manifestSha256 === wb.manifest &&
+              d.recipe === 'deconstruct-masks-v1' &&
+              d.state === 'READY',
+          )
+          if (deconDisplay) {
+            const raw = await fetchDisplayBytes(api.environmentDisplayContent, deconDisplay, controller.signal)
+            const doc = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)) as {
+              data?: {
+                plates?: Array<{
+                  id: string
+                  title: string
+                  layer: string
+                  unit: string
+                  subtitle: string
+                  stats?: Record<string, unknown>
+                  mask: string
+                }>
+                sitingSites?: DeconstructSitingSite[]
+              }
+            }
+            if (doc.data?.plates?.length) {
+              setDeconstructPlates(
+                doc.data.plates.map((p) => ({
+                  id: p.id,
+                  title: p.title,
+                  layer: p.layer,
+                  unit: p.unit,
+                  subtitle: p.subtitle,
+                  stats: p.stats,
+                  maskUrl: p.mask.startsWith('data:') ? p.mask : `data:image/png;base64,${p.mask}`,
+                })),
+              )
+              setDeconstructSites(doc.data.sitingSites ?? [])
+              setDeconstructOpen(true)
+              return
+            }
+          }
+        }
+        const captured = await cameraRef.current?.captureDeconstructPlates()
+        if (!controller.signal.aborted) {
+          setDeconstructPlates(captured ?? [])
+          setDeconstructSites([])
+          setDeconstructOpen(true)
+        }
+      } catch (e) {
+        if (!controller.signal.aborted) {
+          setMapError(e instanceof Error ? e.message : 'Unable to capture deconstruct plates.')
+        }
+      } finally {
+        clearTimeout(timeout)
+        deconstructCapturingRef.current = false
+        setDeconstructBusy(false)
+      }
+    })()
+  }, [environmentHandoff, wb.id, wb.manifest, api])
+
   const handleRunOmniboxCommand = useCallback(
     (cmd: QuickCommandId) => {
       if (cmd === 'layers') panels.openPanel('layers', 'Map layers')
@@ -1389,11 +1891,29 @@ export function PublicAtlasWorkspace() {
         setDraw([])
         setMeasurement('')
         panels.openPanel('')
+      } else if (cmd === 'exposure') handleToggleIsoExposure()
+      else if (cmd === 'outage') handleToggleOutageGraph()
+      else if (cmd === 'cutout') setAoiCutoutOpen(true)
+      else if (cmd === 'deconstruct') handleOpenDeconstruct()
+      else if (cmd === 'toggle3d') handleToggle3D()
+      else if (cmd === 'globe') handleToggleProjection()
+      else if (cmd === 'dark') {
+        setBasemap((b) => (b === 'tactical-dark' ? (LOCAL_BASEMAP_ONLY ? 'reference' : 'quiet') : 'tactical-dark'))
       } else if (cmd === 'focus') panels.toggleCleanMap()
       else if (cmd === 'world') selectWorldScope()
       else if (cmd === 'shortcuts') setShortcutsOpen(true)
     },
-    [panels, openTool, selectWorldScope],
+    [
+      panels,
+      openTool,
+      selectWorldScope,
+      handleToggleIsoExposure,
+      handleToggleOutageGraph,
+      handleOpenDeconstruct,
+      handleToggle3D,
+      handleToggleProjection,
+      setBasemap,
+    ],
   )
 
   const handleJumpToCoordinates = useCallback(
@@ -1450,6 +1970,12 @@ export function PublicAtlasWorkspace() {
         if (contextMenu) {
           event.preventDefault()
           setContextMenu(null)
+          return
+        }
+        if (isoExposureActive || outageGraphActive) {
+          event.preventDefault()
+          setIsoExposureActive(false)
+          setOutageGraphActive(false)
           return
         }
         if (searchOpen) {
@@ -1525,6 +2051,15 @@ export function PublicAtlasWorkspace() {
       } else if (lower === 'i') {
         event.preventDefault()
         toggleInvestigationsDrawer()
+      } else if (lower === 'e') {
+        event.preventDefault()
+        handleToggleIsoExposure()
+      } else if (lower === 'o') {
+        event.preventDefault()
+        handleToggleOutageGraph()
+      } else if (lower === 'g') {
+        event.preventDefault()
+        handleToggleProjection()
       } else if (lower === 'f') {
         event.preventDefault()
         panels.toggleCleanMap()
@@ -1535,6 +2070,8 @@ export function PublicAtlasWorkspace() {
   }, [
     panels,
     contextMenu,
+    isoExposureActive,
+    outageGraphActive,
     searchOpen,
     mode,
     selected.length,
@@ -1542,6 +2079,9 @@ export function PublicAtlasWorkspace() {
     navigate,
     toggleCoverageDrawer,
     toggleInvestigationsDrawer,
+    handleToggleIsoExposure,
+    handleToggleOutageGraph,
+    handleToggleProjection,
   ])
 
   const openLayersAt = (tab: LayersSubTab) => {
@@ -1652,6 +2192,14 @@ export function PublicAtlasWorkspace() {
 
   const canAttachToCase =
     session.permissions.includes('investigations.edit') || session.permissions.includes('investigations.create')
+
+  const cutoutFeatures = useMemo(
+    () =>
+      [retainedSelection ?? record, exactSelection ?? sketchArea ?? scope].filter(
+        (f): f is Feature => Boolean(f),
+      ),
+    [retainedSelection, record, exactSelection, sketchArea, scope],
+  )
 
   const fullPageLink = !panels.panel
     ? fullPageForTool(tool, analyst.searchFor(activeScope ? fixedScopeInput(activeScope) : analyst.input))
@@ -1990,6 +2538,14 @@ export function PublicAtlasWorkspace() {
               onCreateBuffer={() => void surrounding()}
               onUseViewportArea={searchViewport}
               onChooseSubdivision={chooseRegion}
+              onOpenDeconstruct={handleOpenDeconstruct}
+              onOpenAoiCutout={() => setAoiCutoutOpen(true)}
+              windActive={Boolean(activeWindField)}
+              onClearWind={() => setActiveWindField(null)}
+              isoExposureActive={isoExposureActive}
+              onToggleIsoExposure={handleToggleIsoExposure}
+              outageGraphActive={outageGraphActive}
+              onToggleOutageGraph={handleToggleOutageGraph}
             />
           )}
 
@@ -2100,8 +2656,26 @@ export function PublicAtlasWorkspace() {
             features={rendered}
             datasets={data.showReference ? data.selectedLayers : []}
             referenceOpacity={referenceOpacity}
-            basemap={LOCAL_BASEMAP_ONLY ? 'reference' : basemap}
-            streetArchive={streetMap?.bytes}
+            basemap={LOCAL_BASEMAP_ONLY && basemap !== 'tactical-dark' ? 'reference' : basemap}
+            streetArchive={streetMap?.source}
+            projection={projection}
+            buildings3D={buildings3D || camera.pitch >= 15}
+            terrainDem={terrainDemQuery.data?.source}
+            terrainEnabled={terrainEnabled}
+            onTerrainStatus={setTerrainStatus}
+            windField={activeWindField}
+            elevatedDecks={elevatedDecks}
+            analyticalOverlay={analyticalOverlay}
+            onAnalyticalEdgeClick={outageGraphActive ? toggleSeveredEdge : undefined}
+            onAnalyticalPointClick={
+              isoExposureActive
+                ? (pt) => {
+                    setProbePinnedAt(pt)
+                    probeExposureAt(pt)
+                  }
+                : undefined
+            }
+            sensorFeeds={sensorFeeds}
             onSelect={inspect}
             onRegion={chooseRegion}
             onReference={setReferenceDrawing}
@@ -2153,7 +2727,19 @@ export function PublicAtlasWorkspace() {
             }}
             onZoomIn={() => cameraRef.current?.zoomIn()}
             onZoomOut={() => cameraRef.current?.zoomOut()}
-            onResetNorth={() => cameraRef.current?.north()}
+            onResetNorth={() => {
+              cameraRef.current?.north()
+              if (buildings3D) setBuildings3D(false)
+            }}
+            pitch={camera.pitch}
+            buildings3D={buildings3D}
+            onToggle3D={handleToggle3D}
+            projection={projection}
+            onToggleProjection={handleToggleProjection}
+            terrainAvailable={Boolean(terrainDemQuery.data) && terrainStatus?.reason !== 'no-dem'}
+            terrainEnabled={terrainEnabled}
+            terrainActive={terrainStatus?.active}
+            onToggleTerrain={() => setTerrainEnabled((v) => !v)}
           />
 
           {/* Zero-Collision Top-Left Flex Notice Stack */}
@@ -2313,6 +2899,8 @@ export function PublicAtlasWorkspace() {
             }}
             onClearPinnedPlace={() => setPinnedPlace(undefined)}
             onClearReferenceDrawing={() => setReferenceDrawing(undefined)}
+            onProbeHere={handleProbeAt}
+            onOpenAoiCutout={() => setAoiCutoutOpen(true)}
           />
 
           {/* ROLE 4: Contextual Expandable Map Legend with inline layer visibility toggles */}
@@ -2341,10 +2929,28 @@ export function PublicAtlasWorkspace() {
             />
           )}
 
+          <MapLensDock
+            visible={!panels.cleanMap && mode === 'inspect'}
+            basemap={basemap}
+            localBasemapOnly={LOCAL_BASEMAP_ONLY}
+            onBasemapChange={setBasemap}
+            isoExposureActive={isoExposureActive}
+            probePinned={Boolean(probePinnedAt)}
+            onToggleIsoExposure={handleToggleIsoExposure}
+            outageGraphActive={outageGraphActive}
+            severedCount={severedEdges.size}
+            onToggleOutageGraph={handleToggleOutageGraph}
+            onOpenAoiCutout={() => setAoiCutoutOpen(true)}
+            onOpenDeconstruct={handleOpenDeconstruct}
+            deconstructBusy={deconstructBusy}
+            compactOffsetForPeek={Boolean(selected.length > 0 || pinnedPlace || validReferenceDrawing)}
+          />
+
           {/* Right-Click Canvas Context Menu */}
           <MapContextMenu
             target={contextMenu}
             canReadSources={session.permissions.includes('sources.read')}
+            outageGraphActive={outageGraphActive}
             onClose={() => setContextMenu(null)}
             onCopyCoords={(lng, lat) => {
               const text = `${lat.toFixed(5)}, ${lng.toFixed(5)}`
@@ -2369,6 +2975,10 @@ export function PublicAtlasWorkspace() {
               void createBufferAt(lng, lat, 10000)
             }}
             onCheckCoverage={() => openTool('coverage')}
+            onProbeExposureHere={handleProbeAt}
+            onToggleOutageGraph={handleToggleOutageGraph}
+            onOpenAoiCutout={() => setAoiCutoutOpen(true)}
+            onOpenDeconstruct={handleOpenDeconstruct}
             onZoomHere={(lng, lat) => cameraRef.current?.zoomToPoint(lng, lat, 2)}
           />
 
@@ -2380,6 +2990,35 @@ export function PublicAtlasWorkspace() {
                 Dismiss
               </button>
             </div>
+          )}
+
+          {isoExposureActive && (
+            <Suspense fallback={null}>
+              <ExposureProbeOverlay
+                open={isoExposureActive}
+                channel={exposureChannel}
+                targetValue={exposureTarget}
+                result={exposureResult}
+                pinnedAt={probePinnedAt}
+                onUnpin={() => setProbePinnedAt(null)}
+                onChangeChannel={setExposureChannel}
+                onChangeTarget={setExposureTarget}
+                onClose={() => setIsoExposureActive(false)}
+              />
+            </Suspense>
+          )}
+
+          {outageGraphActive && outageGraph && outageEvaluation && (
+            <Suspense fallback={null}>
+              <OutageTelemetryDock
+                open={outageGraphActive}
+                edges={outageGraph.edges}
+                evaluation={outageEvaluation}
+                onToggleEdge={toggleSeveredEdge}
+                onReset={() => setSeveredEdges(new Set())}
+                onClose={() => setOutageGraphActive(false)}
+              />
+            </Suspense>
           )}
         </div>
       </div>
@@ -2443,6 +3082,31 @@ export function PublicAtlasWorkspace() {
       </footer>
 
       <MapShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
+      {deconstructOpen && (
+        <Suspense fallback={null}>
+          <BiomeDeconstructor
+            open={deconstructOpen}
+            title={regionName || 'Current Atlas Viewport'}
+            plates={deconstructPlates}
+            sitingSites={deconstructSites}
+            onClose={() => setDeconstructOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {aoiCutoutOpen && (
+        <Suspense fallback={null}>
+          <AoiCutoutModal
+            open={aoiCutoutOpen}
+            title={regionName || 'Selected Study Area'}
+            bounds={analyticalBounds}
+            features={cutoutFeatures}
+            buildingFeatures={cutoutBuildingFeatures}
+            onClose={() => setAoiCutoutOpen(false)}
+          />
+        </Suspense>
+      )}
     </div>
   )
 }

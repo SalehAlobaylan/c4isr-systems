@@ -6413,7 +6413,7 @@ export interface components {
             /** @constant */
             verticalDatum: "WGS84 ellipsoid";
             /** @enum {string} */
-            mediaType: "model/gltf-binary" | "application/json" | "application/vnd.pmtiles";
+            mediaType: "model/gltf-binary" | "application/json" | "application/vnd.pmtiles" | "application/octet-stream";
             /** Format: date-time */
             retainUntil: string;
             purpose: components["schemas"]["EnvironmentDisplayPurpose"];
@@ -6432,7 +6432,7 @@ export interface components {
             purpose: "visual-reference";
             purposeMeaning: string;
             /** @enum {string} */
-            representation: "display-glb" | "display-layer-json" | "display-pmtiles";
+            representation: "display-glb" | "display-layer-json" | "display-pmtiles" | "display-buildings-bin" | "display-exposure-bin";
             recipe: string;
             toolchainSha256: string;
             /** @constant */
@@ -9759,7 +9759,7 @@ export interface components {
             manifestSha256: string;
             toolchainSha256: string;
             /** @enum {string} */
-            recipe: "terrain-glb-v1" | "terrain-glb-v2" | "imagery-display-v1" | "roads-display-v1" | "buildings-display-v1" | "water-display-v1" | "street-pmtiles-v1" | "land-cover-display-v1" | "ground-delta-display-v1" | "ground-glb-v1" | "radar-display-v1";
+            recipe: "terrain-glb-v1" | "terrain-glb-v2" | "imagery-display-v1" | "roads-display-v1" | "buildings-display-v1" | "buildings-bin-v1" | "water-display-v1" | "street-pmtiles-v1" | "street-pmtiles-v2" | "land-cover-display-v1" | "ground-delta-display-v1" | "ground-glb-v1" | "radar-display-v1" | "terrain-dem-pmtiles-v1" | "deconstruct-masks-v1" | "exposure-grid-v1";
             inputs: {
                 name: string;
                 sha256: string;
@@ -11517,6 +11517,7 @@ export interface operations {
                     "model/gltf-binary": string;
                     "application/json": Record<string, never>;
                     "application/vnd.pmtiles": string;
+                    "application/octet-stream": string;
                 };
             };
             /** @description One range of the verified display */
@@ -11532,6 +11533,7 @@ export interface operations {
                     "model/gltf-binary": string;
                     "application/json": Record<string, never>;
                     "application/vnd.pmtiles": string;
+                    "application/octet-stream": string;
                 };
             };
             /** @description Unsatisfiable or unsupported byte range */
@@ -11567,6 +11569,7 @@ export interface operations {
                 "model/gltf-binary": string;
                 "application/json": Record<string, never>;
                 "application/vnd.pmtiles": string;
+                "application/octet-stream": string;
             };
         };
         responses: {

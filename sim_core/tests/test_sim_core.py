@@ -72,6 +72,14 @@ class TestSimCore(unittest.TestCase):
         self.assertGreater(float(rho[0]), 0.5)
         self.assertEqual(atm.document["edition"], "synthetic/isa-shamal-fallback")
 
+        # Exported binary exposure grid & buildings blob work end-to-end on real EnvironmentModel
+        exp_bytes = env.export_exposure_grid(nx=16, ny=16)
+        self.assertEqual(exp_bytes[:8], b"EMADEXP1")
+        self.assertEqual(len(exp_bytes), 52 + 16 * 16 * 8)
+        bld_bytes = env.export_buildings_binary()
+        if env.buildings:
+            self.assertEqual(bld_bytes[:8], b"EMADBLD1")
+
     def test_riyadh_and_jeddah_enrichment_when_staged(self) -> None:
         biomes = {b.id: b for b in discover_biomes(REPO_ROOT)}
         if "riyadh-observation-v1" in biomes:

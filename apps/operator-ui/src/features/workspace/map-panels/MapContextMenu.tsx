@@ -1,5 +1,15 @@
 import { useEffect, useRef } from 'react'
-import { CopyIcon, CrosshairIcon, PlusIcon, RulerIcon, ShieldAlertIcon } from '@/components/icons'
+import {
+  ActivityIcon,
+  CopyIcon,
+  CrosshairIcon,
+  LayersIcon,
+  LayoutGridIcon,
+  PlusIcon,
+  RulerIcon,
+  ShieldAlertIcon,
+  TargetIcon,
+} from '@/components/icons'
 
 export interface MapContextMenuTarget {
   lng: number
@@ -11,12 +21,17 @@ export interface MapContextMenuTarget {
 interface MapContextMenuProps {
   target: MapContextMenuTarget | null
   canReadSources: boolean
+  outageGraphActive?: boolean
   onClose: () => void
   onCopyCoords: (lng: number, lat: number) => void
   onMeasureFromHere: (lng: number, lat: number) => void
   onDrawAreaFromHere: (lng: number, lat: number) => void
   onBuffer10Km: (lng: number, lat: number) => void
   onCheckCoverage: () => void
+  onProbeExposureHere?: (lng: number, lat: number) => void
+  onToggleOutageGraph?: () => void
+  onOpenAoiCutout?: () => void
+  onOpenDeconstruct?: () => void
   onZoomHere: (lng: number, lat: number) => void
 }
 
@@ -29,12 +44,17 @@ function formatWgs84(lng: number, lat: number): string {
 export function MapContextMenu({
   target,
   canReadSources,
+  outageGraphActive = false,
   onClose,
   onCopyCoords,
   onMeasureFromHere,
   onDrawAreaFromHere,
   onBuffer10Km,
   onCheckCoverage,
+  onProbeExposureHere,
+  onToggleOutageGraph,
+  onOpenAoiCutout,
+  onOpenDeconstruct,
   onZoomHere,
 }: MapContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null)
@@ -74,7 +94,7 @@ export function MapContextMenu({
       aria-label="Map location actions"
       style={{
         left: `min(${Math.round(x)}px, calc(100% - 264px))`,
-        top: `min(${Math.round(y)}px, calc(100% - 260px))`,
+        top: `min(${Math.round(y)}px, calc(100% - 410px))`,
       }}
     >
       <div className="map-context-menu-coords font-mono">{label}</div>
@@ -149,6 +169,72 @@ export function MapContextMenu({
             Check source coverage here
           </span>
         </button>
+      )}
+
+      {(onProbeExposureHere || onToggleOutageGraph || onOpenAoiCutout || onOpenDeconstruct) && (
+        <>
+          <div className="map-context-menu-sep" aria-hidden="true" />
+          {onProbeExposureHere && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onProbeExposureHere(lng, lat)
+                onClose()
+              }}
+            >
+              <span className="map-context-menu-label">
+                <TargetIcon className="size-3.5" />
+                Probe exposure here
+              </span>
+            </button>
+          )}
+          {onToggleOutageGraph && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onToggleOutageGraph()
+                onClose()
+              }}
+            >
+              <span className="map-context-menu-label">
+                <ActivityIcon className="size-3.5" />
+                {outageGraphActive ? 'Hide corridor outage' : 'Simulate corridor outage'}
+              </span>
+            </button>
+          )}
+          {onOpenAoiCutout && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onOpenAoiCutout()
+                onClose()
+              }}
+            >
+              <span className="map-context-menu-label">
+                <LayoutGridIcon className="size-3.5" />
+                Lift area to 3D cutout
+              </span>
+            </button>
+          )}
+          {onOpenDeconstruct && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onOpenDeconstruct()
+                onClose()
+              }}
+            >
+              <span className="map-context-menu-label">
+                <LayersIcon className="size-3.5" />
+                Deconstruct map strata
+              </span>
+            </button>
+          )}
+        </>
       )}
 
       <div className="map-context-menu-sep" aria-hidden="true" />

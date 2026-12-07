@@ -25,8 +25,16 @@ func displayFormat(recipe string) displayEncoding {
 		return displayEncoding{"radar", "display-layer-json", "application/json", ".json"}
 	case "imagery-display-v1", "roads-display-v1", "buildings-display-v1", "water-display-v1", "land-cover-display-v1", "ground-delta-display-v1":
 		return displayEncoding{strings.TrimSuffix(recipe, "-display-v1"), "display-layer-json", "application/json", ".json"}
-	case "street-pmtiles-v1":
+	case "street-pmtiles-v1", "street-pmtiles-v2":
 		return displayEncoding{"streets", "display-pmtiles", "application/vnd.pmtiles", ".pmtiles"}
+	case "buildings-bin-v1":
+		return displayEncoding{"buildings", "display-buildings-bin", "application/octet-stream", ".bin"}
+	case "exposure-grid-v1":
+		return displayEncoding{"exposure", "display-exposure-bin", "application/octet-stream", ".bin"}
+	case "deconstruct-masks-v1":
+		return displayEncoding{"deconstruct", "display-layer-json", "application/json", ".json"}
+	case "terrain-dem-pmtiles-v1":
+		return displayEncoding{"terrain-dem", "display-pmtiles", "application/vnd.pmtiles", ".pmtiles"}
 	}
 	return displayEncoding{}
 }
@@ -34,7 +42,7 @@ func displayFormat(recipe string) displayEncoding {
 var opticalBands = []string{"B04_10m", "B03_10m", "B02_10m", "SCL_20m"}
 
 func displayDependencies(m Manifest, recipe string) ([]DisplayDependency, bool) {
-	if recipe == "terrain-glb-v1" || recipe == "terrain-glb-v2" {
+	if recipe == "terrain-glb-v1" || recipe == "terrain-glb-v2" || recipe == "terrain-dem-pmtiles-v1" {
 		return terrainDependencies(m)
 	}
 	if recipe == "ground-glb-v1" {
@@ -55,7 +63,11 @@ func displayDependencies(m Manifest, recipe string) ([]DisplayDependency, bool) 
 	var bands []string
 	streets := map[string]bool{}
 	for _, member := range m.Members {
-		if layer == "land-cover" || layer == "radar" {
+		if layer == "deconstruct" || layer == "exposure" {
+			if !slices.Contains([]string{"surface", "ground", "geoid", "imagery", "land-cover", "radar", "buildings", "roads", "water"}, member.Layer) {
+				continue
+			}
+		} else if layer == "land-cover" || layer == "radar" {
 			if member.Layer != layer {
 				continue
 			}
@@ -101,6 +113,9 @@ func displayDependencies(m Manifest, recipe string) ([]DisplayDependency, bool) 
 	if layer == "radar" {
 		return expected, available && len(expected) == 1 && m.ProfileID == observationProfile
 	}
+	if layer == "deconstruct" || layer == "exposure" {
+		return expected, surface
+	}
 	return expected, available && surface
 }
 
@@ -126,6 +141,18 @@ func validDisplayBytes(raw []byte, d Display, parent Manifest) bool {
 	if d.Recipe == "street-pmtiles-v1" {
 		return validStreetArchive(raw, d.Bounds)
 	}
+	if d.Recipe == "street-pmtiles-v2" {
+		return validStreetArchiveV2(raw, d.Bounds)
+	}
+	if d.Recipe == "terrain-dem-pmtiles-v1" {
+		return validTerrainDemArchive(raw, d.Bounds)
+	}
+	if d.Recipe == "buildings-bin-v1" {
+		return validBuildingsBin(raw)
+	}
+	if d.Recipe == "exposure-grid-v1" {
+		return validExposureGridBin(raw, d.Bounds)
+	}
 	var envelope struct {
 		Schema         string          `json:"schema"`
 		ManifestSHA256 string          `json:"manifestSha256"`
@@ -145,6 +172,9 @@ func validDisplayBytes(raw []byte, d Display, parent Manifest) bool {
 	}
 	if layer == "radar" {
 		return validRadarDisplay(envelope.Data, d.Bounds, parent)
+	}
+	if layer == "deconstruct" {
+		return validDeconstructMasks(envelope.Data, d.Bounds)
 	}
 	return validDisplayVectors(envelope.Data, layer, d.Bounds, parent)
 }

@@ -1,24 +1,30 @@
 import {useState} from 'react'
 import type {components} from '@/lib/openapi.generated'
+import type {WindFieldSlice} from '@/components/map/windStreamlines.worker'
 
 type Field = components['schemas']['EnvironmentWeatherField']
 const labels: Record<string,string> = {temperature:'Temperature', u_component_of_wind:'Eastward wind', v_component_of_wind:'Northward wind'}
 
-export function WeatherField({field}: {field: Field}) {
-  const [variable, setVariable] = useState('temperature')
+export function WeatherField({field, onProjectWind}: {field: Field; onProjectWind?: (slice: WindFieldSlice) => void}) {
+  const varKeys = Object.keys(field.variables)
+  const [variable, setVariable] = useState(() => (field.variables.temperature ? 'temperature' : varKeys[0] ?? ''))
   const [time, setTime] = useState(0)
   const [level, setLevel] = useState(0)
   const [cell, setCell] = useState(0)
   const width = field.longitudes.length, height = field.latitudes.length
   const start = (time * field.pressureHPa.length + level) * width * height
-  const series = field.variables[variable]
+  const series = field.variables[variable] ?? (varKeys[0] ? field.variables[varKeys[0]] : undefined)
   if (!series || !width || !height) return null
+  const varLabel = labels[variable] ?? variable
   const values = series.samples.slice(start, start+width*height)
   const finite = values.filter((sample): sample is number => sample !== null)
   const lo = finite.length ? Math.min(...finite) : 0, hi = finite.length ? Math.max(...finite) : 0
   const unit = series.units === 'm s**-1' ? 'm/s' : series.units
   const selected = values[cell]
   const lon = field.longitudes[cell % width], lat = field.latitudes[Math.floor(cell / width)]
+  const uVar = field.variables.u_component_of_wind
+  const vVar = field.variables.v_component_of_wind
+  const canProjectWind = Boolean(onProjectWind && uVar && vVar)
   return <details>
     <summary>Historical weather fields</summary>
     <p>{field.edition}. {field.nativeSpacingDegrees}° sample spacing. Pressure levels are in hPa. This reanalysis has no geometric height assignment or local accuracy claim.</p>
@@ -36,7 +42,7 @@ export function WeatherField({field}: {field: Field}) {
       </select></label>
     </fieldset>
     <p>North at top. {finite.length ? `${lo.toFixed(2)} to ${hi.toFixed(2)} ${unit} across available samples.` : 'No available samples.'}</p>
-    <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${labels[variable]} native grid at ${field.pressureHPa[level]} hPa`}
+    <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${varLabel} native grid at ${field.pressureHPa[level]} hPa`}
       style={{width:'min(100%, 18rem)', border:'1px solid currentColor'}} shapeRendering="crispEdges">
       {values.map((value,i) => {
         const scaled = value === null || hi === lo ? 0 : (value-lo)/(hi-lo)
@@ -49,5 +55,13 @@ export function WeatherField({field}: {field: Field}) {
       {values.map((_,i) => <option key={i} value={i}>{field.latitudes[Math.floor(i/width)]}° latitude, {field.longitudes[i%width]}° longitude</option>)}
     </select></label>
     <p aria-live="polite">{lat}°, {lon}° · {selected === null ? field.aboveGroundMask[start+cell] ? 'Missing source sample' : 'Below-ground or invalid surface pressure' : `${selected} ${unit}`}</p>
+    {canProjectWind && <button type="button" className="ux-button mt-2" onClick={() => onProjectWind?.({
+      longitudes: field.longitudes,
+      latitudes: field.latitudes,
+      u: uVar!.samples.slice(start, start + width * height),
+      v: vVar!.samples.slice(start, start + width * height),
+      pressureHPa: field.pressureHPa[level],
+      validTime: field.validTimes[time],
+    })}>Project wind streamlines on Atlas</button>}
   </details>
 }

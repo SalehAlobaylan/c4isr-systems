@@ -31,8 +31,8 @@ interface LayersPanelProps {
   onBrowseLayer: (layer: AtlasLayer) => void
   boundaryLevel: 'auto' | 'country' | 'region'
   onBoundaryLevelChange: (value: 'auto' | 'country' | 'region') => void
-  basemap: 'streets' | 'quiet' | 'reference'
-  onBasemapChange: (value: 'streets' | 'quiet' | 'reference') => void
+  basemap: 'streets' | 'quiet' | 'reference' | 'tactical-dark'
+  onBasemapChange: (value: 'streets' | 'quiet' | 'reference' | 'tactical-dark') => void
   captures: Feature[]
   compatibleCaptures: Feature[]
   captureId: string
@@ -386,9 +386,22 @@ export function LayersPanel({
                 <h3>Map appearance</h3>
               </div>
               {LOCAL_BASEMAP_ONLY ? (
-                <p className="ux-muted">
-                  Local reference basemap. Open retained street detail from an authorized environment release.
-                </p>
+                <>
+                  <p className="ux-muted">
+                    Local reference basemap. Open retained street detail from an authorized environment release.
+                  </p>
+                  <label className="block">
+                    <span>Basemap</span>
+                    <select
+                      className="atlas-field"
+                      value={basemap === 'tactical-dark' ? 'tactical-dark' : 'reference'}
+                      onChange={(e) => onBasemapChange(e.target.value as typeof basemap)}
+                    >
+                      <option value="reference">Retained reference only</option>
+                      <option value="tactical-dark">Tactical Dark (offline)</option>
+                    </select>
+                  </label>
+                </>
               ) : (
                 <label className="block">
                   <span>Basemap</span>
@@ -400,6 +413,7 @@ export function LayersPanel({
                     <option value="quiet">Quiet streets</option>
                     <option value="streets">Streets &amp; labels</option>
                     <option value="reference">Retained reference only</option>
+                    <option value="tactical-dark">Tactical Dark (offline)</option>
                   </select>
                 </label>
               )}
@@ -444,15 +458,16 @@ export function LayersPanel({
               />
             </label>
             {filteredRefGroups.map((group) => (
-              <label className="atlas-reference-choice" key={group.ids[0]}>
+              <label className="atlas-reference-choice flex items-start gap-2.5 cursor-pointer" key={group.ids[0]}>
                 <input
                   type="checkbox"
                   checked={group.ids.every((id) => publicData.selectedLayers.includes(id))}
                   onChange={() => publicData.toggleLayers(group.ids)}
+                  className="mt-0.5 size-4 shrink-0 accent-[var(--emad-signal-teal)]"
                 />
-                <span>
-                  {group.name}
-                  <small>
+                <span className="min-w-0">
+                  <span className="block">{group.name}</span>
+                  <small className="block normal-case text-xs text-[var(--emad-text-secondary)]">
                     {group.features.toLocaleString()} features · {group.ids.length} retained storage versions
                   </small>
                 </span>

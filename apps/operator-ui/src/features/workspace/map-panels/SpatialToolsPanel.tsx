@@ -17,6 +17,14 @@ interface SpatialToolsPanelProps {
   onCreateBuffer: () => void
   onUseViewportArea: () => void
   onChooseSubdivision: (feature: Feature) => void
+  onOpenDeconstruct?: () => void
+  onOpenAoiCutout?: () => void
+  windActive?: boolean
+  onClearWind?: () => void
+  isoExposureActive?: boolean
+  onToggleIsoExposure?: () => void
+  outageGraphActive?: boolean
+  onToggleOutageGraph?: () => void
 }
 
 export function SpatialToolsPanel({
@@ -36,9 +44,65 @@ export function SpatialToolsPanel({
   onCreateBuffer,
   onUseViewportArea,
   onChooseSubdivision,
+  onOpenDeconstruct,
+  onOpenAoiCutout,
+  windActive,
+  onClearWind,
+  isoExposureActive,
+  onToggleIsoExposure,
+  outageGraphActive,
+  onToggleOutageGraph,
 }: SpatialToolsPanelProps) {
   return (
     <div className="map-drawer-pane">
+      {(onOpenDeconstruct || onOpenAoiCutout || onToggleIsoExposure || onToggleOutageGraph) && (
+        <div className="map-card">
+          <div className="map-panel-section-head">
+            <h3>Analytical 3D &amp; strata views</h3>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {onToggleIsoExposure && (
+              <button
+                type="button"
+                className="ux-button"
+                aria-pressed={isoExposureActive}
+                onClick={onToggleIsoExposure}
+              >
+                {isoExposureActive ? 'Hide Iso-Exposure Probe' : 'Iso-Exposure Probe'}
+              </button>
+            )}
+            {onToggleOutageGraph && (
+              <button
+                type="button"
+                className="ux-button"
+                aria-pressed={outageGraphActive}
+                onClick={onToggleOutageGraph}
+              >
+                {outageGraphActive ? 'Hide Outage Rerouting' : 'Outage Rerouting & C2'}
+              </button>
+            )}
+            {onOpenAoiCutout && (
+              <button type="button" className="ux-button" onClick={onOpenAoiCutout}>
+                Lift AOI to 3D cutout
+              </button>
+            )}
+            {onOpenDeconstruct && (
+              <button type="button" className="ux-button" onClick={onOpenDeconstruct}>
+                Deconstruct view (CSS-3D)
+              </button>
+            )}
+            {windActive && onClearWind && (
+              <button type="button" className="ux-button" onClick={onClearWind}>
+                Clear wind streamlines
+              </button>
+            )}
+          </div>
+          <p className="ux-muted">
+            Also pinned to the bottom-center canvas lens dock and right-click menu.
+          </p>
+        </div>
+      )}
+
       {/* Draw & Measure */}
       <div className="map-card">
         <div className="map-panel-section-head">

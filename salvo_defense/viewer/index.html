@@ -185,6 +185,7 @@
           <label class="layer-toggle"><input type="checkbox" id="tog-glb-assets" checked /> 3D GLB Models <span id="glb-asset-status" style="font-size:10px;color:var(--cyan);"></span></label>
           <label class="layer-toggle"><input type="checkbox" id="tog-metric-scale" /> 1:1 Metric Scale</label>
           <label class="layer-toggle"><input type="checkbox" id="tog-road-barriers" checked /> Road Barriers</label>
+          <label class="layer-toggle"><input type="checkbox" id="tog-minimap" checked /> Active Minimap</label>
         </div>
 
         <div class="subhead"><span>Threat Color Key</span></div>
@@ -271,6 +272,10 @@
       <button class="chip" data-cam="top">2 Top-Down</button>
       <button class="chip" data-cam="hub">3 Command Hub</button>
       <button class="chip" data-cam="ingress">4 Raid Ingress</button>
+      <span style="font-size:10.5px;color:var(--muted);margin-left:6px;">Buildings:</span>
+      <button class="chip active" type="button" data-bld-mode="0">Dusk</button>
+      <button class="chip" type="button" data-bld-mode="1">Height</button>
+      <button class="chip" type="button" data-bld-mode="2">Provenance</button>
       <span style="margin-left:auto;font-size:10px;color:var(--muted);">Space Play · 1-4 Cam · WASDQE Fly · H HUD</span>
     </div>
   </div>

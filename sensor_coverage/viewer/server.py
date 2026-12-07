@@ -31,7 +31,7 @@ mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("application/javascript", ".mjs")
 mimetypes.add_type("model/gltf-binary", ".glb")
 
-RUN_ASSET_RE = re.compile(r"^/api/runs/([a-zA-Z0-9_-]+)(?:/(replay\.json|terrain\.glb|imagery\.json|cancel))?$")
+RUN_ASSET_RE = re.compile(r"^/api/runs/([a-zA-Z0-9_-]+)(?:/(replay\.json|terrain\.glb|imagery\.json|buildings\.bin|cancel))?$")
 
 
 def _cors_origin(origin: str | None) -> str | None:
@@ -89,7 +89,9 @@ class CoverageRouter:
         if method == "GET" and req_path.startswith("/vendor/three/"):
             rel = req_path[len("/vendor/three/") :]
             target = (THREE_ROOT / rel).resolve()
-            if not str(target).startswith(str(THREE_ROOT.resolve())):
+            try:
+                target.relative_to(THREE_ROOT.resolve())
+            except ValueError:
                 return int(HTTPStatus.FORBIDDEN), "text/plain; charset=utf-8", b"Forbidden"
             return self._file_response(target, "application/javascript")
         shared_res = serve_shared_viewer_asset(req_path)
@@ -180,6 +182,11 @@ class CoverageRouter:
                 run_dir, glb, imagery = assets
                 if asset == "replay.json":
                     return self._file_response(run_dir / "replay.json", "application/json")
+                if asset == "buildings.bin":
+                    raw = self.service.run_buildings_binary(job_id)
+                    if raw is None:
+                        return int(HTTPStatus.NOT_FOUND), "text/plain; charset=utf-8", b"No buildings binary for environment"
+                    return int(HTTPStatus.OK), "application/octet-stream", raw
                 if asset == "terrain.glb":
                     if glb is None:
                         return int(HTTPStatus.NOT_FOUND), "text/plain; charset=utf-8", b"No GLB for environment"

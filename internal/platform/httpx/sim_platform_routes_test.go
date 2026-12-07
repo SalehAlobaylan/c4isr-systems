@@ -24,6 +24,13 @@ func TestSimPlatformWorldContextRoutePermissions(t *testing.T) {
 		{http.MethodPost, []string{"sim-platform", "world-context", "snapshots"}, "operational.read"},
 		{http.MethodGet, []string{"sim-platform", "world-context", "snapshots", "snap_123"}, "operational.read"},
 		{http.MethodGet, []string{"sim-platform", "sessions", "sess_1", "world-ledger"}, "operational.read"},
+		{http.MethodGet, []string{"sim-platform", "biomes", "riyadh", "buildings.bin"}, "operational.read"},
+		{http.MethodGet, []string{"sim-platform", "biomes", "riyadh", "exposure.bin"}, "operational.read"},
+		{http.MethodGet, []string{"sim-platform", "biomes", "riyadh", "road-graph.json"}, "operational.read"},
+		{http.MethodPost, []string{"sim-platform", "biomes", "riyadh", "buildings.bin"}, ""},
+		{http.MethodGet, []string{"sim-platform", "sim", "runs", "simjob_1", "buildings.bin"}, "operational.read"},
+		{http.MethodGet, []string{"sim-platform", "coverage", "runs", "covjob_1", "buildings.bin"}, "operational.read"},
+		{http.MethodGet, []string{"sim-platform", "salvo", "runs", "salvjob_1", "buildings.bin"}, "operational.read"},
 		{http.MethodDelete, []string{"sim-platform", "world-context", "snapshots", "snap_123"}, ""},
 		{http.MethodGet, []string{"sim-platform", "world-context", "preview"}, ""},
 	}

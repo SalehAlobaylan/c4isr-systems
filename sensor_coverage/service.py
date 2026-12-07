@@ -351,6 +351,16 @@ class CoverageService:
         imagery = preset.imagery_path if (preset and preset.imagery_path and preset.imagery_path.is_file()) else None
         return self.runs_root / job_id, glb, imagery
 
+    def run_buildings_binary(self, job_id: str, *, max_buildings: int = 50_000) -> bytes | None:
+        rec = self.get_run(job_id)
+        if rec is None:
+            return None
+        env_id = str(rec.get("environmentId", ""))
+        if env_id not in self._presets:
+            return None
+        _, env, _ = self._get_env(env_id)
+        return env.export_buildings_binary(max_buildings=max_buildings)
+
     # -- request parsing -------------------------------------------------
     def build_scenario(self, payload: dict[str, Any]) -> tuple[BiomePreset, EnvironmentModel, ObstructionGrid, CoverageScenario]:
         if not self._presets:

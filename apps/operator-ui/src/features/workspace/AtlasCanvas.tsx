@@ -2,7 +2,26 @@ import maplibregl, { type GeoJSONSource, type Map as LibreMap } from 'maplibre-g
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import type { Feature, FeatureCollection } from 'geojson'
 import { LOCAL_BASEMAP_ONLY, useAPI } from '@/lib/api'
-import { openStreetArchive } from './streetMap'
+import {
+  openStreetArchive,
+  openTerrainDemArchive,
+  type PMTilesInput,
+  type StreetArchiveHandle,
+} from './streetMap'
+import {
+  applyMapProjection,
+  applyMapSky,
+  attachMapTerrain,
+  type MapProjectionMode,
+  type TerrainControllerHandle,
+  type TerrainControllerStatus,
+} from '@/components/map/terrainController'
+import { createWindGlLayer, type WindGlLayerHandle } from '@/components/map/windGlLayer'
+import type { WindFieldSlice } from '@/components/map/windStreamlines.worker'
+import { createElevatedDeckLayer, type ElevatedDeckLayerHandle, type ElevatedDeckSpec } from '@/components/map/elevatedDeckLayer'
+import type { DeconstructPlate } from './BiomeDeconstructor'
+import { SensorVideoPreviews } from '@/components/map/SensorVideoPreviews'
+import type { SensorMediaFeed } from '@/lib/sensorMedia'
 import { resolveTokenColor } from '@/lib/tokens'
 import 'maplibre-gl/dist/maplibre-gl.css'
 
@@ -12,6 +31,9 @@ export type AtlasHandle = {
   focus: (lng: number, lat: number) => void
   previous: () => void
   north: () => void
+  setPitch: (pitch: number) => void
+  toggle3D: () => void
+  captureDeconstructPlates: () => Promise<DeconstructPlate[]>
   restore: (camera: Camera) => void
   zoomIn: () => void
   zoomOut: () => void
@@ -132,6 +154,17 @@ export function AtlasCanvas({
   sketch,
   rasters,
   swipe = 0.5,
+  projection = 'mercator',
+  buildings3D = false,
+  terrainDem,
+  terrainEnabled = true,
+  onTerrainStatus,
+  windField,
+  elevatedDecks,
+  analyticalOverlay,
+  onAnalyticalEdgeClick,
+  onAnalyticalPointClick,
+  sensorFeeds,
   onError,
 }: {
   proposalOverlay?: FeatureCollection
@@ -151,8 +184,19 @@ export function AtlasCanvas({
   features: Partial<Record<AtlasLayer, FeatureCollection>>
   datasets: string[]
   referenceOpacity: number
-  basemap: 'streets' | 'quiet' | 'reference'
-  streetArchive?: ArrayBuffer
+  basemap: 'streets' | 'quiet' | 'reference' | 'tactical-dark'
+  streetArchive?: PMTilesInput
+  projection?: MapProjectionMode
+  buildings3D?: boolean
+  terrainDem?: PMTilesInput
+  terrainEnabled?: boolean
+  onTerrainStatus?: (status: TerrainControllerStatus) => void
+  windField?: WindFieldSlice | null
+  elevatedDecks?: ElevatedDeckSpec[]
+  analyticalOverlay?: FeatureCollection
+  onAnalyticalEdgeClick?: (edgeId: number) => void
+  onAnalyticalPointClick?: (p: [number, number]) => void
+  sensorFeeds?: SensorMediaFeed[]
   onSelect: (f: Feature[]) => void
   onRegion: (f: Feature) => void
   onReference?: (value: ReferenceDrawing) => void
@@ -170,6 +214,21 @@ export function AtlasCanvas({
   const tooltipEl = useRef<HTMLDivElement>(null)
   const map = useRef<LibreMap | null>(null)
   const [ready, setReady] = useState(false)
+  const streetHandleRef = useRef<StreetArchiveHandle | null>(null)
+  const terrainCtrlRef = useRef<TerrainControllerHandle | null>(null)
+  const windLayerRef = useRef<WindGlLayerHandle | null>(null)
+  const deckLayerRef = useRef<ElevatedDeckLayerHandle | null>(null)
+  const buildings3DRef = useRef(buildings3D)
+  const terrainEnabledRef = useRef(terrainEnabled)
+  const onTerrainStatusRef = useRef(onTerrainStatus)
+  const basemapRef = useRef(basemap)
+  const projectionRef = useRef(projection)
+  const lastAppliedProjRef = useRef<MapProjectionMode | null>(null)
+  buildings3DRef.current = buildings3D
+  terrainEnabledRef.current = terrainEnabled
+  onTerrainStatusRef.current = onTerrainStatus
+  basemapRef.current = basemap
+  projectionRef.current = projection
   const callbacks = useRef({
     onCamera,
     onPointer,
@@ -184,6 +243,8 @@ export function AtlasCanvas({
     onDraw,
     simClickActive,
     onSimClick,
+    onAnalyticalEdgeClick,
+    onAnalyticalPointClick,
     onError,
   })
   callbacks.current = {
@@ -200,6 +261,8 @@ export function AtlasCanvas({
     onDraw,
     simClickActive,
     onSimClick,
+    onAnalyticalEdgeClick,
+    onAnalyticalPointClick,
     onError,
   }
   const canonicalRegions = useRef(regions)
@@ -236,6 +299,144 @@ export function AtlasCanvas({
           })
       },
       north: () => map.current?.easeTo({ bearing: 0, pitch: 0, duration: 300 }),
+      setPitch: (pitch) => map.current?.easeTo({ pitch, duration: 350 }),
+      toggle3D: () => {
+        const m = map.current
+        if (m) m.easeTo({ pitch: m.getPitch() >= 15 ? 0 : 48, duration: 400 })
+      },
+      captureDeconstructPlates: async () => {
+        const m = map.current
+        if (!m || !m.getStyle()) return []
+        const order = m.getLayersOrder()
+        const strata: Array<{
+          id: string
+          title: string
+          layer: string
+          unit: string
+          subtitle: string
+          match: (id: string) => boolean
+        }> = [
+          {
+            id: '01',
+            title: 'Basemap & Terrain',
+            layer: 'surface',
+            unit: 'm',
+            subtitle: 'Background fill, shaded relief and raster street layer',
+            match: (id) => id === 'background' || id === 'osm' || id === 'terrain-hillshade',
+          },
+          {
+            id: '02',
+            title: 'Land & Boundaries',
+            layer: 'ground',
+            unit: 'area',
+            subtitle: 'Landmass polygons, study area and proposals',
+            match: (id) =>
+              id.startsWith('region-') ||
+              id.startsWith('scope-') ||
+              id.startsWith('sketch') ||
+              id.startsWith('capture-proposal'),
+          },
+          {
+            id: '03',
+            title: 'Reference & Streets',
+            layer: 'roads',
+            unit: 'vector',
+            subtitle: 'Retained reference vector tiles, water and corridors',
+            match: (id) => id.startsWith('ref-') || id === 'street-water' || id === 'street-roads',
+          },
+          {
+            id: '04',
+            title: '3D Built Massing',
+            layer: 'buildings',
+            unit: 'm',
+            subtitle: 'Building footprints and 3D fill-extrusion volumes',
+            match: (id) => id === 'street-buildings' || id === 'street-buildings-3d',
+          },
+          {
+            id: '05',
+            title: 'Retained Imagery',
+            layer: 'imagery',
+            unit: 'rgb',
+            subtitle: 'Retained optical and radar raster acquisitions',
+            match: (id) => id.startsWith('retained-raster-'),
+          },
+          {
+            id: '06',
+            title: 'Live Evidence & Overlays',
+            layer: 'assets',
+            unit: 'events',
+            subtitle: 'Live sensors, tracks, simulation overlays and wind',
+            match: (id) =>
+              id.startsWith('sim-') ||
+              id.startsWith('era5-') ||
+              id.startsWith('emad-') ||
+              (!id.startsWith('region-') &&
+                !id.startsWith('scope-') &&
+                !id.startsWith('sketch') &&
+                !id.startsWith('capture-') &&
+                !id.startsWith('ref-') &&
+                !id.startsWith('street-') &&
+                !id.startsWith('retained-raster-') &&
+                id !== 'background' &&
+                id !== 'osm' &&
+                id !== 'terrain-hillshade'),
+          },
+        ]
+        const saved = new Map<string, string>()
+        for (const id of order) {
+          const vis = m.getLayoutProperty(id, 'visibility')
+          saved.set(id, typeof vis === 'string' ? vis : 'visible')
+        }
+        const plates: DeconstructPlate[] = []
+        try {
+          for (const g of strata) {
+            const activeIds = order.filter((id) => g.match(id) && saved.get(id) !== 'none')
+            if (!activeIds.length) continue
+            const activeSet = new Set(activeIds)
+            for (const id of order) {
+              if (m.getLayer(id)) m.setLayoutProperty(id, 'visibility', activeSet.has(id) ? 'visible' : 'none')
+            }
+            const maskUrl = await new Promise<string>((resolve) => {
+              let done = false
+              const onRender = () => {
+                if (!done) {
+                  done = true
+                  clearTimeout(timer)
+                  m.off('render', onRender)
+                  resolve(m.getCanvas().toDataURL('image/png'))
+                }
+              }
+              const timer = setTimeout(() => {
+                if (!done) {
+                  done = true
+                  m.off('render', onRender)
+                  resolve(m.getCanvas().toDataURL('image/png'))
+                }
+              }, 450)
+              m.on('render', onRender)
+              m.triggerRepaint()
+            })
+            plates.push({
+              id: g.id,
+              title: g.title,
+              layer: g.layer,
+              unit: g.unit,
+              subtitle: g.subtitle,
+              maskUrl,
+              precolored: true,
+              stats: { activeLayers: activeIds.length },
+            })
+          }
+        } finally {
+          if (m.getStyle()) {
+            for (const [id, vis] of saved.entries()) {
+              if (m.getLayer(id)) m.setLayoutProperty(id, 'visibility', vis)
+            }
+            m.triggerRepaint()
+          }
+        }
+        return plates
+      },
       restore: (c) => {
         pendingView.current = { camera: c }
         map.current?.easeTo({ center: [c.lng, c.lat], zoom: c.zoom, bearing: c.bearing, pitch: c.pitch })
@@ -355,6 +556,7 @@ export function AtlasCanvas({
       addGeo('sketch')
       addGeo('selection')
       addGeo('sim-setup')
+      addGeo('analytical')
       m.addSource('references', {
         type: 'vector',
         tiles: [`${protocol}://{z}/{x}/{y}/none`],
@@ -750,6 +952,76 @@ export function AtlasCanvas({
           'circle-stroke-color': '#ffffff',
         },
       })
+      m.addLayer({
+        id: 'analytical-fill',
+        source: 'analytical',
+        type: 'fill',
+        filter: ['==', ['get', 'kind'], 'analytical-ring'],
+        paint: {
+          'fill-color': '#f59e0b',
+          'fill-opacity': 0.14,
+        },
+      })
+      m.addLayer({
+        id: 'analytical-spikes',
+        source: 'analytical',
+        type: 'fill-extrusion',
+        filter: ['==', ['get', 'kind'], 'analytical-spike'],
+        paint: {
+          'fill-extrusion-color': [
+            'interpolate',
+            ['linear'],
+            ['get', 'intensity'],
+            0, '#f59e0b',
+            150, '#ef4444',
+          ],
+          'fill-extrusion-height': ['coalesce', ['get', 'heightM'], 40],
+          'fill-extrusion-base': 0,
+          'fill-extrusion-opacity': 0.72,
+        },
+      })
+      m.addLayer({
+        id: 'analytical-line',
+        source: 'analytical',
+        type: 'line',
+        filter: ['==', ['geometry-type'], 'LineString'],
+        paint: {
+          'line-color': [
+            'match',
+            ['get', 'kind'],
+            'outage-severed', '#ef4444',
+            'outage-reroute', '#06b6d4',
+            'outage-corridor', '#94a3b8',
+            '#f59e0b',
+          ],
+          'line-width': [
+            'match',
+            ['get', 'kind'],
+            'outage-severed', 4,
+            'outage-reroute', 3.5,
+            2,
+          ],
+          'line-dasharray': [
+            'match',
+            ['get', 'kind'],
+            'outage-corridor', ['literal', [3, 2]],
+            'outage-severed', ['literal', [2, 2]],
+            ['literal', [1, 0]],
+          ],
+        },
+      })
+      m.addLayer({
+        id: 'analytical-point',
+        source: 'analytical',
+        type: 'circle',
+        filter: ['==', ['geometry-type'], 'Point'],
+        paint: {
+          'circle-radius': 4.5,
+          'circle-color': '#e2e8f0',
+          'circle-stroke-width': 1.5,
+          'circle-stroke-color': '#0f172a',
+        },
+      })
       const requested = pendingView.current
       if (requested && 'bounds' in requested) m.fitBounds(requested.bounds, { padding: 70, maxZoom: 15, duration: 0 })
       else if (requested) {
@@ -849,8 +1121,43 @@ export function AtlasCanvas({
         }
       }
 
+      if (callbacks.current.onAnalyticalEdgeClick && m.getLayer('analytical-line')) {
+        const edgeHits = m.queryRenderedFeatures(
+          [
+            [e.point.x - 6, e.point.y - 6],
+            [e.point.x + 6, e.point.y + 6],
+          ],
+          { layers: ['analytical-line'] },
+        )
+        const edgeProps = edgeHits[0]?.properties
+        if (edgeProps && Number(edgeProps.edgeId) > 0 && tip) {
+          m.getCanvas().style.cursor = 'pointer'
+          const titleNode = tip.firstElementChild as HTMLElement | null
+          const detailNode = tip.lastElementChild as HTMLElement | null
+          if (titleNode) titleNode.textContent = String(edgeProps.name || edgeProps.highway || 'Corridor')
+          if (detailNode) {
+            detailNode.textContent =
+              edgeProps.kind === 'outage-severed'
+                ? 'Severed link · Click to restore'
+                : 'Click corridor to simulate severance'
+            detailNode.hidden = false
+          }
+          const rect = containerEl.getBoundingClientRect()
+          const maxLeft = Math.max(12, rect.width - 280)
+          const left = Math.min(maxLeft, Math.max(12, Math.round(e.point.x + 14)))
+          const top = e.point.y > 76 ? Math.round(e.point.y - 54) : Math.round(e.point.y + 16)
+          tip.style.transform = `translate3d(${left}px, ${top}px, 0)`
+          tip.hidden = false
+          return
+        }
+      }
+
       hideTooltip()
-      m.getCanvas().style.cursor = fs.length ? 'pointer' : ''
+      m.getCanvas().style.cursor = callbacks.current.onAnalyticalPointClick
+        ? 'crosshair'
+        : fs.length
+          ? 'pointer'
+          : ''
     })
 
     m.on('click', async (e) => {
@@ -860,6 +1167,24 @@ export function AtlasCanvas({
       }
       if (callbacks.current.mode !== 'inspect') {
         callbacks.current.onDraw([e.lngLat.lng, e.lngLat.lat])
+        return
+      }
+      if (callbacks.current.onAnalyticalEdgeClick && m.getLayer('analytical-line')) {
+        const edgeHits = m.queryRenderedFeatures(
+          [
+            [e.point.x - 6, e.point.y - 6],
+            [e.point.x + 6, e.point.y + 6],
+          ],
+          { layers: ['analytical-line'] },
+        )
+        const edgeId = Number(edgeHits[0]?.properties?.edgeId)
+        if (Number.isFinite(edgeId) && edgeId > 0) {
+          callbacks.current.onAnalyticalEdgeClick(edgeId)
+          return
+        }
+      }
+      if (callbacks.current.onAnalyticalPointClick) {
+        callbacks.current.onAnalyticalPointClick([e.lngLat.lng, e.lngLat.lat])
         return
       }
       if (callbacks.current.boundaryLevel !== 'auto') {
@@ -909,7 +1234,9 @@ export function AtlasCanvas({
         callbacks.current.onSelect(unique)
         return
       }
-      const streetLayers = ['street-roads', 'street-buildings', 'street-water'].filter((id) => m.getLayer(id))
+      const streetLayers = ['street-roads', 'street-buildings-3d', 'street-buildings', 'street-water'].filter((id) =>
+        m.getLayer(id),
+      )
       const streets = streetLayers.length ? m.queryRenderedFeatures(e.point, { layers: streetLayers }) : []
       if (streets.length) {
         callbacks.current.onSelect(
@@ -991,6 +1318,12 @@ export function AtlasCanvas({
       containerEl.removeEventListener('mouseleave', onMouseLeave)
       ro.disconnect()
       labels.current.forEach((l) => l.remove())
+      if (m.getStyle()) {
+        if (m.getLayer('era5-wind-streamlines')) m.removeLayer('era5-wind-streamlines')
+        if (m.getLayer('emad-elevated-decks')) m.removeLayer('emad-elevated-decks')
+      }
+      windLayerRef.current = null
+      deckLayerRef.current = null
       m.remove()
       maplibregl.removeProtocol(protocol)
       map.current = null
@@ -1042,7 +1375,11 @@ export function AtlasCanvas({
     m.setPaintProperty('ref-fill', 'fill-opacity', referenceOpacity * 0.2)
     m.setPaintProperty('ref-point', 'circle-opacity', referenceOpacity)
     if (m.getLayer('osm')) {
-      m.setLayoutProperty('osm', 'visibility', basemap === 'reference' || streetArchive ? 'none' : 'visible')
+      m.setLayoutProperty(
+        'osm',
+        'visibility',
+        basemap === 'reference' || basemap === 'tactical-dark' || streetArchive ? 'none' : 'visible',
+      )
       m.setPaintProperty('osm', 'raster-opacity', basemap === 'quiet' ? 0.4 : 0.82)
     }
   }, [ready, referenceOpacity, basemap, streetArchive])
@@ -1050,21 +1387,50 @@ export function AtlasCanvas({
   useEffect(() => {
     const m = map.current
     if (!ready || !m) return
-    const reference = basemap === 'reference'
-    m.setPaintProperty('background', 'background-color', color(reference ? '--emad-map-water' : '--emad-surface-canvas'))
+    const dark = basemap === 'tactical-dark'
+    const reference = basemap === 'reference' || dark
+    m.setPaintProperty(
+      'background',
+      'background-color',
+      dark ? '#070d16' : color(reference ? '--emad-map-water' : '--emad-surface-canvas'),
+    )
     m.setLayoutProperty('region-land', 'visibility', reference ? 'visible' : 'none')
+    m.setPaintProperty('region-land', 'fill-color', dark ? '#101a28' : color('--emad-map-ground'))
+    m.setPaintProperty('region-line', 'line-color', dark ? '#26384d' : color('--emad-text-secondary'))
+  }, [ready, basemap])
+
+  useEffect(() => {
+    const m = map.current
+    if (!ready || !m) return
+    if (lastAppliedProjRef.current !== projection) {
+      lastAppliedProjRef.current = projection
+      applyMapProjection(m, projection, { darkAtmosphere: basemapRef.current === 'tactical-dark' })
+    }
+  }, [ready, projection])
+
+  useEffect(() => {
+    const m = map.current
+    if (!ready || !m) return
+    applyMapSky(m, projectionRef.current, { darkAtmosphere: basemap === 'tactical-dark' })
   }, [ready, basemap])
 
   useEffect(() => {
     const m = map.current
     if (!ready || !m || !streetArchive) return
     const controller = new AbortController()
-    let close: (() => void) | undefined
-    void openStreetArchive(m, streetArchive, controller.signal, 'region-fill')
+    let handle: StreetArchiveHandle | undefined
+    void openStreetArchive(m, streetArchive, controller.signal, 'region-fill', {
+      buildings3D: buildings3DRef.current,
+    })
       .then((streets) => {
-        close = streets.close
-        if (controller.signal.aborted) close()
-        else if (root.current) root.current.dataset.streetMap = 'loaded'
+        handle = streets
+        if (controller.signal.aborted) {
+          streets.close()
+        } else {
+          streetHandleRef.current = streets
+          streets.setBuildings3D(buildings3DRef.current)
+          if (root.current) root.current.dataset.streetMap = 'loaded'
+        }
       })
       .catch(() => {
         if (!controller.signal.aborted) {
@@ -1073,10 +1439,110 @@ export function AtlasCanvas({
       })
     return () => {
       controller.abort()
-      close?.()
+      streetHandleRef.current = null
+      handle?.close()
       if (root.current) delete root.current.dataset.streetMap
     }
   }, [ready, streetArchive])
+
+  useEffect(() => {
+    if (!ready) return
+    streetHandleRef.current?.setBuildings3D(buildings3D)
+  }, [ready, buildings3D])
+
+  useEffect(() => {
+    const m = map.current
+    if (!ready || !m) return
+    if (!terrainDem) {
+      onTerrainStatusRef.current?.({
+        available: false,
+        enabled: false,
+        active: false,
+        exaggeration: 0,
+        reason: 'no-dem',
+      })
+      return
+    }
+    const controller = new AbortController()
+    let demHandle: { close: () => void } | undefined
+    void openTerrainDemArchive(m, terrainDem, controller.signal)
+      .then((dem) => {
+        demHandle = dem
+        if (controller.signal.aborted) {
+          dem.close()
+          return
+        }
+        terrainCtrlRef.current = attachMapTerrain(m, {
+          sourceId: dem.sourceId,
+          enabled: terrainEnabledRef.current,
+          minZoom: dem.minZoom,
+          onStatus: (s) => onTerrainStatusRef.current?.(s),
+        })
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          onTerrainStatusRef.current?.({
+            available: false,
+            enabled: false,
+            active: false,
+            exaggeration: 0,
+            reason: 'no-dem',
+          })
+        }
+      })
+    return () => {
+      controller.abort()
+      terrainCtrlRef.current?.dispose()
+      terrainCtrlRef.current = null
+      demHandle?.close()
+    }
+  }, [ready, terrainDem])
+
+  useEffect(() => {
+    if (!ready) return
+    terrainCtrlRef.current?.update({ enabled: terrainEnabled })
+  }, [ready, terrainEnabled])
+
+  useEffect(() => {
+    const m = map.current
+    if (!ready || !m || !m.getStyle()) return
+    if (!windField) {
+      if (m.getLayer('era5-wind-streamlines')) m.removeLayer('era5-wind-streamlines')
+      windLayerRef.current = null
+      return
+    }
+    if (windLayerRef.current && m.getLayer('era5-wind-streamlines')) {
+      windLayerRef.current.updateSlice(windField)
+    } else {
+      const layer = createWindGlLayer(windField)
+      windLayerRef.current = layer
+      const beforeId = m.getLayer('selection-ring')
+        ? 'selection-ring'
+        : m.getLayersOrder().find((id) => id.endsWith('-symbol'))
+      m.addLayer(layer, beforeId)
+    }
+  }, [ready, windField])
+
+  useEffect(() => {
+    const m = map.current
+    if (!ready || !m || !m.getStyle()) return
+    const decks = elevatedDecks ?? []
+    if (!decks.length) {
+      if (m.getLayer('emad-elevated-decks')) m.removeLayer('emad-elevated-decks')
+      deckLayerRef.current = null
+      return
+    }
+    if (deckLayerRef.current && m.getLayer('emad-elevated-decks')) {
+      deckLayerRef.current.updateDecks(decks)
+    } else {
+      const layer = createElevatedDeckLayer(decks)
+      deckLayerRef.current = layer
+      const beforeId = m.getLayer('selection-ring')
+        ? 'selection-ring'
+        : m.getLayersOrder().find((id) => id.endsWith('-symbol'))
+      m.addLayer(layer, beforeId)
+    }
+  }, [ready, elevatedDecks])
 
   useEffect(() => {
     if (ready) {
@@ -1098,6 +1564,10 @@ export function AtlasCanvas({
   useEffect(() => {
     if (ready) (map.current?.getSource('sim-setup') as GeoJSONSource)?.setData(simOverlay)
   }, [ready, simOverlay])
+
+  useEffect(() => {
+    if (ready) (map.current?.getSource('analytical') as GeoJSONSource)?.setData(analyticalOverlay ?? empty)
+  }, [ready, analyticalOverlay])
 
   useEffect(() => {
     const m = map.current
@@ -1123,9 +1593,29 @@ export function AtlasCanvas({
     }
   }, [ready, scope])
 
+  type DecodedRaster = {
+    id: string
+    img: HTMLImageElement
+    canvas: HTMLCanvasElement
+    ctx: CanvasRenderingContext2D
+    side?: 'before' | 'after'
+  }
   const rasterIds = useRef<string[]>([])
+  const decodedRasters = useRef<DecodedRaster[]>([])
   const latestRasters = useRef(rasters)
   latestRasters.current = rasters
+  const swipeRef = useRef(swipe ?? 0.5)
+  swipeRef.current = swipe ?? 0.5
+  const rasterKey = rasters.map((r) => `${r.url}|${JSON.stringify(r.bounds)}|${r.side ?? ''}`).join(';')
+
+  const drawRasterCanvas = (entry: DecodedRaster, swipePos: number) => {
+    const { canvas, ctx, img, side } = entry
+    ctx.clearRect(0, 0, canvas.width, canvas.height)
+    ctx.drawImage(img, 0, 0)
+    if (side === 'after') ctx.clearRect(0, 0, canvas.width * swipePos, canvas.height)
+    if (side === 'before') ctx.clearRect(canvas.width * swipePos, 0, canvas.width * (1 - swipePos), canvas.height)
+  }
+
   useEffect(() => {
     const m = map.current
     if (!ready || !m) return
@@ -1136,6 +1626,7 @@ export function AtlasCanvas({
         if (m.getSource(id)) m.removeSource(id)
       }
       rasterIds.current = []
+      decodedRasters.current = []
       if (root.current) root.current.dataset.retainedRasterCount = '0'
     }
     if (!rasters.length) {
@@ -1154,18 +1645,18 @@ export function AtlasCanvas({
     void Promise.all(images)
       .then((loaded) => {
         if (cancelled || map.current !== m) return
-        const next: string[] = []
+        const nextIds: string[] = []
+        const nextEntries: DecodedRaster[] = []
         loaded.forEach((img, i) => {
           const r = rasters[i]
           const canvas = document.createElement('canvas')
           canvas.width = img.naturalWidth
           canvas.height = img.naturalHeight
-          const c = canvas.getContext('2d')!
-          c.drawImage(img, 0, 0)
-          if (r.side === 'after') c.clearRect(0, 0, canvas.width * swipe, canvas.height)
-          if (r.side === 'before') c.clearRect(canvas.width * swipe, 0, canvas.width * (1 - swipe), canvas.height)
-          const [w, s, e, n] = r.bounds
+          const ctx = canvas.getContext('2d')!
           const id = 'retained-raster-' + crypto.randomUUID()
+          const entry: DecodedRaster = { id, img, canvas, ctx, side: r.side }
+          drawRasterCanvas(entry, swipeRef.current)
+          const [w, s, e, n] = r.bounds
           m.addSource(id, {
             type: 'canvas',
             canvas,
@@ -1186,12 +1677,14 @@ export function AtlasCanvas({
             },
             'region-fill',
           )
-          next.push(id)
+          nextIds.push(id)
+          nextEntries.push(entry)
         })
         clear()
-        rasterIds.current = next
+        rasterIds.current = nextIds
+        decodedRasters.current = nextEntries
         m.triggerRepaint()
-        if (root.current) root.current.dataset.retainedRasterCount = String(next.length)
+        if (root.current) root.current.dataset.retainedRasterCount = String(nextIds.length)
       })
       .catch((e) => {
         if (!cancelled) callbacks.current.onError(e.message)
@@ -1199,7 +1692,26 @@ export function AtlasCanvas({
     return () => {
       cancelled = true
     }
-  }, [ready, rasters.map((r) => r.url + JSON.stringify(r.bounds)).join('|'), swipe])
+  }, [ready, rasterKey])
+
+  useEffect(() => {
+    const m = map.current
+    if (!ready || !m || !decodedRasters.current.length) return
+    const swipePos = swipe ?? 0.5
+    const frame = requestAnimationFrame(() => {
+      if (map.current !== m) return
+      for (const entry of decodedRasters.current) {
+        drawRasterCanvas(entry, swipePos)
+        const src = m.getSource(entry.id) as maplibregl.CanvasSource | undefined
+        if (src && typeof src.play === 'function' && typeof src.pause === 'function') {
+          src.play()
+          src.pause()
+        }
+      }
+      m.triggerRepaint()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [ready, swipe])
 
   useEffect(() => {
     const m = map.current
@@ -1304,6 +1816,9 @@ export function AtlasCanvas({
         <strong className="map-hover-tooltip-title" />
         <span className="map-hover-tooltip-detail font-mono" />
       </div>
+      {ready && map.current && sensorFeeds && sensorFeeds.length > 0 && (
+        <SensorVideoPreviews map={map.current} feeds={sensorFeeds} />
+      )}
     </>
   )
 }

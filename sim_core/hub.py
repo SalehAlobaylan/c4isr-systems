@@ -281,6 +281,23 @@ class HubRouter:
             return json_response({"biomes": self.hub.list_biomes_summary()})
         if method == "GET" and req_path.startswith("/api/biomes/"):
             parts = req_path.split("/")
+            if len(parts) == 5 and parts[4] == "buildings.bin":
+                if parts[3] not in self.hub.cache.presets:
+                    return int(HTTPStatus.NOT_FOUND), "text/plain; charset=utf-8", b"Biome not found"
+                _, env = self.hub.cache.get_env(parts[3])
+                return int(HTTPStatus.OK), "application/octet-stream", env.export_buildings_binary()
+            if len(parts) == 5 and parts[4] == "exposure.bin":
+                if parts[3] not in self.hub.cache.presets:
+                    return int(HTTPStatus.NOT_FOUND), "text/plain; charset=utf-8", b"Biome not found"
+                _, env = self.hub.cache.get_env(parts[3])
+                return int(HTTPStatus.OK), "application/octet-stream", env.export_exposure_grid()
+            if len(parts) == 5 and parts[4] == "road-graph.json":
+                if parts[3] not in self.hub.cache.presets:
+                    return int(HTTPStatus.NOT_FOUND), "text/plain; charset=utf-8", b"Biome not found"
+                _, env = self.hub.cache.get_env(parts[3])
+                from .road_impact import get_road_analyzer
+
+                return json_response(get_road_analyzer(env).export_network_graph())
             if len(parts) == 5 and parts[4] in ("terrain.glb", "imagery.json"):
                 assets = self.hub.biome_assets(parts[3])
                 if assets is None:
@@ -306,6 +323,8 @@ class HubRouter:
                 req = json.loads(body.decode("utf-8")) if body else {}
             except Exception:
                 return json_response({"error": "invalid JSON body"}, HTTPStatus.BAD_REQUEST)
+            if not self.hub.cache.presets:
+                return json_response({"error": "No environment presets available"}, HTTPStatus.SERVICE_UNAVAILABLE)
             env_id = str(req.get("environmentId") or next(iter(self.hub.cache.presets)))
             if env_id not in self.hub.cache.presets:
                 return json_response({"error": f"Unknown environmentId: {env_id}"}, HTTPStatus.NOT_FOUND)
@@ -320,6 +339,8 @@ class HubRouter:
                 req = json.loads(body.decode("utf-8")) if body else {}
             except Exception:
                 return json_response({"error": "invalid JSON body"}, HTTPStatus.BAD_REQUEST)
+            if not self.hub.cache.presets:
+                return json_response({"error": "No environment presets available"}, HTTPStatus.SERVICE_UNAVAILABLE)
             env_id = str(req.get("environmentId") or next(iter(self.hub.cache.presets)))
             if env_id not in self.hub.cache.presets:
                 return json_response({"error": f"Unknown environmentId: {env_id}"}, HTTPStatus.NOT_FOUND)

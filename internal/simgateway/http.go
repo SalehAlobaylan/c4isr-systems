@@ -73,6 +73,9 @@ func (s *Service) Mount(r chi.Router) {
 		sr.Get("/biomes", s.proxyWorkerGET("/api/biomes"))
 		sr.Get("/biomes/{id}/terrain.glb", s.handleBiomeAsset("terrain.glb"))
 		sr.Get("/biomes/{id}/imagery.json", s.handleBiomeAsset("imagery.json"))
+		sr.Get("/biomes/{id}/buildings.bin", s.handleBiomeAsset("buildings.bin"))
+		sr.Get("/biomes/{id}/exposure.bin", s.handleBiomeAsset("exposure.bin"))
+		sr.Get("/biomes/{id}/road-graph.json", s.handleBiomeAsset("road-graph.json"))
 		sr.Get("/networks", s.handleListNetworks)
 		sr.Post("/networks", s.handleExportNetwork)
 
@@ -109,6 +112,7 @@ func (s *Service) Mount(r chi.Router) {
 				er.Get("/runs/{id}/replay.json", s.handleGetReplay(engine))
 				er.Get("/runs/{id}/terrain.glb", s.handleRunStaticAsset(engine, "terrain.glb"))
 				er.Get("/runs/{id}/imagery.json", s.handleRunStaticAsset(engine, "imagery.json"))
+				er.Get("/runs/{id}/buildings.bin", s.handleRunStaticAsset(engine, "buildings.bin"))
 				er.Post("/runs/{id}/cancel", s.handleCancelRun(engine))
 				if engine == "coverage" {
 					er.Post("/los-profile", s.handleWorldEnrichedPOST("/api/coverage/los-profile"))
@@ -210,6 +214,19 @@ func (s *Service) proxyWorkerPOST(targetPath string) http.HandlerFunc {
 	}
 }
 
+func isValidSimID(id string) bool {
+	if len(id) == 0 || len(id) > 64 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
 func isValidSimAssetFile(file string) bool {
 	if !strings.HasSuffix(file, ".glb") || len(file) <= 4 || len(file) > 68 {
 		return false
@@ -251,6 +268,10 @@ func (s *Service) handleSimAssetGLB(w http.ResponseWriter, r *http.Request) {
 func (s *Service) handleBiomeAsset(asset string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		envID := chi.URLParam(r, "id")
+		if !isValidSimID(envID) {
+			httpx.Error(w, apperr.BadRequest("invalid environment id"))
+			return
+		}
 		st, ctype, raw, err := s.Worker.Do(r.Context(), "GET", fmt.Sprintf("/api/biomes/%s/%s", envID, asset), nil)
 		if err != nil {
 			httpx.Error(w, apperr.New(apperr.CodeInternal, "compute worker unavailable"))
@@ -270,6 +291,10 @@ func (s *Service) handleBiomeAsset(asset string) http.HandlerFunc {
 func (s *Service) handleRunStaticAsset(engine, asset string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		jobID := chi.URLParam(r, "id")
+		if !isValidSimID(jobID) {
+			httpx.Error(w, apperr.BadRequest("invalid simulation run id"))
+			return
+		}
 		st, ctype, raw, err := s.Worker.Do(r.Context(), "GET", fmt.Sprintf("/api/%s/runs/%s/%s", engine, jobID, asset), nil)
 		if err != nil {
 			httpx.Error(w, apperr.New(apperr.CodeInternal, "compute worker unavailable"))
@@ -278,7 +303,7 @@ func (s *Service) handleRunStaticAsset(engine, asset string) http.HandlerFunc {
 		if ctype != "" {
 			w.Header().Set("Content-Type", ctype)
 		}
-		if st == 200 && asset == "terrain.glb" {
+		if st == 200 && (asset == "terrain.glb" || asset == "buildings.bin") {
 			w.Header().Set("Cache-Control", "private, max-age=86400")
 		} else {
 			w.Header().Set("Cache-Control", "no-store")
@@ -386,6 +411,10 @@ func (s *Service) handleListEngineRuns(engine string) http.HandlerFunc {
 
 func (s *Service) handleGetAnyRun(w http.ResponseWriter, r *http.Request) {
 	jobID := chi.URLParam(r, "id")
+	if !isValidSimID(jobID) {
+		httpx.Error(w, apperr.BadRequest("invalid simulation run id"))
+		return
+	}
 	rec, ok := s.Store.GetRun(r.Context(), jobID)
 	if !ok {
 		httpx.Error(w, apperr.NotFound("simulation run", jobID))
@@ -397,6 +426,10 @@ func (s *Service) handleGetAnyRun(w http.ResponseWriter, r *http.Request) {
 func (s *Service) handleGetEngineRun(engine string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		jobID := chi.URLParam(r, "id")
+		if !isValidSimID(jobID) {
+			httpx.Error(w, apperr.BadRequest("invalid simulation run id"))
+			return
+		}
 		if rec, ok := s.Store.GetRun(r.Context(), jobID); ok {
 			httpx.JSON(w, http.StatusOK, rec)
 			return
@@ -426,6 +459,10 @@ func (s *Service) handleGetEngineRun(engine string) http.HandlerFunc {
 func (s *Service) handleCancelRun(engine string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		jobID := chi.URLParam(r, "id")
+		if !isValidSimID(jobID) {
+			httpx.Error(w, apperr.BadRequest("invalid simulation run id"))
+			return
+		}
 		eng := engine
 		if eng == "" {
 			if rec, ok := s.Store.GetRun(r.Context(), jobID); ok {
@@ -453,6 +490,10 @@ func (s *Service) handleCancelRun(engine string) http.HandlerFunc {
 func (s *Service) handleGetReplay(engineHint string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		jobID := chi.URLParam(r, "id")
+		if !isValidSimID(jobID) {
+			httpx.Error(w, apperr.BadRequest("invalid simulation run id"))
+			return
+		}
 		rec, found := s.Store.GetRun(r.Context(), jobID)
 		engine := engineHint
 		if engine == "" && found {
@@ -547,6 +588,10 @@ func scopeHeader(view string) string {
 func (s *Service) handleRunSSE(engine string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		jobID := chi.URLParam(r, "id")
+		if !isValidSimID(jobID) {
+			httpx.Error(w, apperr.BadRequest("invalid simulation run id"))
+			return
+		}
 		flusher, ok := w.(http.Flusher)
 		if !ok {
 			rc := http.NewResponseController(w)
@@ -636,6 +681,10 @@ func (s *Service) handleStartSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleGetSession(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	if !isValidSimID(id) {
+		httpx.Error(w, apperr.BadRequest("invalid session id"))
+		return
+	}
 	snap, ok := s.Sessions.Get(id)
 	if !ok {
 		httpx.Error(w, apperr.NotFound("live session", id))
@@ -646,6 +695,10 @@ func (s *Service) handleGetSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleSessionCommand(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	if !isValidSimID(id) {
+		httpx.Error(w, apperr.BadRequest("invalid session id"))
+		return
+	}
 	var req struct {
 		Kind    string         `json:"kind"`
 		Payload map[string]any `json:"payload"`
@@ -668,6 +721,10 @@ func (s *Service) handleSessionCommand(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleSessionControl(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	if !isValidSimID(id) {
+		httpx.Error(w, apperr.BadRequest("invalid session id"))
+		return
+	}
 	var req struct {
 		Action    string  `json:"action"`
 		TimeScale float64 `json:"timeScale"`
@@ -686,6 +743,10 @@ func (s *Service) handleSessionControl(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleSessionStep(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	if !isValidSimID(id) {
+		httpx.Error(w, apperr.BadRequest("invalid session id"))
+		return
+	}
 	var req struct {
 		Ticks int `json:"ticks"`
 	}
@@ -700,6 +761,10 @@ func (s *Service) handleSessionStep(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleSessionStop(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	if !isValidSimID(id) {
+		httpx.Error(w, apperr.BadRequest("invalid session id"))
+		return
+	}
 	snap, err := s.Sessions.Control(r.Context(), id, "stop", 1.0)
 	if err != nil {
 		httpx.Error(w, apperr.NotFound("live session", id))
@@ -710,6 +775,10 @@ func (s *Service) handleSessionStop(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleSessionWorldLedger(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	if !isValidSimID(id) {
+		httpx.Error(w, apperr.BadRequest("invalid session id"))
+		return
+	}
 	mode, blobKey, entries, ok := s.Sessions.WorldLedger(id)
 	if !ok {
 		httpx.Error(w, apperr.NotFound("live session", id))
@@ -730,6 +799,10 @@ func (s *Service) handleSessionWorldLedger(w http.ResponseWriter, r *http.Reques
 
 func (s *Service) handleSessionSSE(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	if !isValidSimID(id) {
+		httpx.Error(w, apperr.BadRequest("invalid session id"))
+		return
+	}
 	ch, unsub, ok := s.Sessions.Subscribe(id)
 	if !ok {
 		httpx.Error(w, apperr.NotFound("live session", id))

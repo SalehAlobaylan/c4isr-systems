@@ -29,10 +29,18 @@ const SHORTCUT_GROUPS: Array<{ title: string; items: Array<[string, string]> }> 
     ],
   },
   {
+    title: 'Map Lenses & 3D Views',
+    items: [
+      ['E', 'Toggle Iso-Exposure Probe (click map to pin/unpin)'],
+      ['O', 'Toggle Outage Rerouting & C2 corridor graph'],
+      ['G', 'Toggle 3D Globe / flat Mercator projection'],
+    ],
+  },
+  {
     title: 'Canvas Interactions',
     items: [
       ['Hover feature', 'Inspect telemetry tooltip without selecting'],
-      ['Right-click map', 'Copy coords, measure, draw, 10 km buffer, check coverage'],
+      ['Right-click map', 'Copy coords, measure, buffer, probe exposure, outage, 3D cutout, deconstruct'],
     ],
   },
 ]

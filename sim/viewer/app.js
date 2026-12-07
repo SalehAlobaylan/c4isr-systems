@@ -1,7 +1,18 @@
 import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { SimAssetRegistry } from '../shared/sim-asset-loader.js';
+import { mountBuildingsLayer } from '../shared/building-renderer.js';
+import {
+  attachFreeFlyControls,
+  buildCoastalWater,
+  createCameraAnimator,
+  createSimRendererScene,
+  disposeGroup,
+  drapeImageryOnTerrain,
+  enuToThree,
+  loadTerrainObject,
+  threeToLonLat,
+} from '../shared/scene-core.js';
 
 const API_BASE = (() => {
   const p = window.location.pathname;
@@ -26,49 +37,6 @@ async function loadGlbAuth(url) {
 }
 
 const simAssets = new SimAssetRegistry({ apiBase: API_BASE, getHeaders: apiHeaders });
-
-// Coordinate conversion matching EMAD prepare_display_terrain.py:
-// ENU [east, north, up] -> Three.js [east, up, -north]
-function enuToThree(p) {
-  return new THREE.Vector3(p[0], p[2], -p[1]);
-}
-
-const WGS84_A = 6378137;
-const WGS84_E2 = 6.6943799901413165e-3;
-const DEG2RAD = Math.PI / 180;
-
-function threeToLonLat(origin, east, up, south) {
-  const lng = origin[0] * DEG2RAD;
-  const lat = origin[1] * DEG2RAD;
-  const height = origin[2];
-  const sin = Math.sin(lat), cos = Math.cos(lat);
-  const prime = WGS84_A / Math.sqrt(1 - WGS84_E2 * sin * sin);
-  const along = (prime + height) * cos + up * cos + south * sin;
-  const x = along * Math.cos(lng) - east * Math.sin(lng);
-  const y = along * Math.sin(lng) + east * Math.cos(lng);
-  const z = (prime * (1 - WGS84_E2) + height + up) * sin - south * cos;
-  const dist = Math.hypot(x, y);
-  let angle = Math.atan2(z, dist * (1 - WGS84_E2));
-  for (let i = 0; i < 5; i++) {
-    const s = Math.sin(angle);
-    angle = Math.atan2(z + WGS84_E2 * WGS84_A * s / Math.sqrt(1 - WGS84_E2 * s * s), dist);
-  }
-  return [Math.atan2(y, x) / DEG2RAD, angle / DEG2RAD];
-}
-
-function disposeGroup(group) {
-  group.traverse((obj) => {
-    if (obj.geometry) obj.geometry.dispose();
-    if (obj.material) {
-      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-      for (const m of mats) {
-        if (m.map) m.map.dispose();
-        m.dispose();
-      }
-    }
-  });
-  group.clear();
-}
 
 // ── Procedural 3D Tactical Models (oriented along +Z forward, then lookAt'd!) ──
 function createThreatModel(kind) {
@@ -328,6 +296,7 @@ async function resolveDataEndpoints(overrideRunId = null) {
       replayUrl: '/data/replay.json',
       glbUrl: '/data/terrain.glb',
       imageryUrl: '/data/imagery.json',
+      buildingsUrl: null,
       allRuns: [],
     };
   }
@@ -389,6 +358,7 @@ async function resolveDataEndpoints(overrideRunId = null) {
     replayUrl: `${API_BASE}/runs/${encodeURIComponent(jobId)}/replay.json`,
     glbUrl: `${API_BASE}/runs/${encodeURIComponent(jobId)}/terrain.glb`,
     imageryUrl: `${API_BASE}/runs/${encodeURIComponent(jobId)}/imagery.json`,
+    buildingsUrl: `${API_BASE}/runs/${encodeURIComponent(jobId)}/buildings.bin`,
     allRuns: latestRuns,
   };
 }
@@ -402,27 +372,13 @@ async function init() {
 
   // Three.js Renderer, Scene, Camera, Controls (created once, reused across What-If hot reloads!)
   const container = document.getElementById('viewport');
-  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
-  renderer.setSize(window.innerWidth, window.innerHeight);
-  renderer.setClearColor(0x081016);
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.08;
-  container.appendChild(renderer.domElement);
-
-  const scene = new THREE.Scene();
-  scene.fog = new THREE.FogExp2(0x081016, 0.000042);
-
-  const camera = new THREE.PerspectiveCamera(48, window.innerWidth / window.innerHeight, 2, 70000);
-  const controls = new OrbitControls(camera, renderer.domElement);
-  controls.enableDamping = true;
-  controls.dampingFactor = 0.08;
-  controls.maxPolarAngle = Math.PI * 0.495;
-
-  scene.add(new THREE.HemisphereLight(0xd9ecff, 0x3b352a, 1.45));
-  const sun = new THREE.DirectionalLight(0xfff4df, 1.75);
-  sun.position.set(2500, 6200, 1800);
-  scene.add(sun);
+  const { renderer, scene, camera, controls, fitSunShadow } = createSimRendererScene(container, {
+    clearColor: 0x081016,
+    fogDensity: 0.000042,
+    far: 70000,
+    maxPixelRatio: 1.5,
+  });
+  let coastalWater = null;
 
   // World root supports clean visual vertical exaggeration (zScale) pivoted at terrainMinY
   const worldRoot = new THREE.Group();
@@ -449,6 +405,8 @@ async function init() {
   // Mutable state shared across hot-reloaded runs
   let replay = null;
   let loadedEnvManifest = null;
+  let buildingsHandle = null;
+  let buildingColorMode = 0;
   let terrainMinY = 0;
   let zScale = 1.0;
   let sceneCenter = new THREE.Vector3();
@@ -465,9 +423,17 @@ async function init() {
   let speed = 1.0;
   let followMode = null; // null | 'threat' | 'interceptor'
 
-  // Smooth camera transition target
-  let camTransition = null; // { startPos, endPos, startTarget, endTarget, t, dur }
-  const keysHeld = new Set();
+  // Smooth camera transition & WASD/QE free-fly controllers
+  const camAnim = createCameraAnimator(camera, controls);
+  const freeFly = attachFreeFlyControls(camera, controls, {
+    minSpeed: 450,
+    distFactor: 0.65,
+    verticalScale: 0.7,
+    onFlyStart: () => {
+      followMode = null;
+      camAnim.cancel();
+    },
+  });
 
   // Dynamic objects for current policy
   let threatModel, interceptorModel, burstMesh, shockRingMesh, losLine, trackHeadMesh;
@@ -493,14 +459,7 @@ async function init() {
   function animateCameraTo(targetPos, camOffset, dur = 0.55) {
     followMode = null;
     const worldT = toWorldPos(targetPos);
-    camTransition = {
-      startPos: camera.position.clone(),
-      endPos: worldT.clone().add(camOffset),
-      startTarget: controls.target.clone(),
-      endTarget: worldT,
-      t: 0,
-      dur,
-    };
+    camAnim.flyTo(worldT.clone().add(camOffset), worldT, dur);
   }
 
   // Click-to-Inspect Raycaster
@@ -543,91 +502,50 @@ async function init() {
     if (loadedEnvManifest === manifestSha) return;
     loadedEnvManifest = manifestSha;
 
+    coastalWater = null;
+    if (buildingsHandle) {
+      buildingsHandle.dispose();
+      buildingsHandle = null;
+    }
     disposeGroup(layerGroups.terrain);
     disposeGroup(layerGroups.imagery);
     disposeGroup(layerGroups.buildings);
     disposeGroup(layerGroups.roads);
 
-    let terrainObject = null;
-    if (ep.hasGlb) {
-      statusEl.textContent = 'Loading verified EMAD terrain GLB…';
-      const gltf = await loadGlbAuth(ep.glbUrl);
-      terrainObject = gltf.scene;
-      terrainObject.traverse((o) => {
-        if (o.isMesh) {
-          o.material = new THREE.MeshStandardMaterial({ color: 0x6f6858, roughness: 0.92, metalness: 0.05 });
-        }
-      });
-      layerGroups.terrain.add(terrainObject);
-    } else {
-      const grid = newReplay.viewerContext.fallbackTerrainGrid;
-      const geom = new THREE.BufferGeometry();
-      const verts = new Float32Array(grid.nx * grid.ny * 3);
-      let ptr = 0;
-      for (let j = 0; j < grid.ny; j++) {
-        const n = grid.northMin + (j / (grid.ny - 1)) * (grid.northMax - grid.northMin);
-        for (let i = 0; i < grid.nx; i++) {
-          const e = grid.eastMin + (i / (grid.nx - 1)) * (grid.eastMax - grid.eastMin);
-          const u = grid.up[j * grid.nx + i];
-          verts[ptr++] = e; verts[ptr++] = u; verts[ptr++] = -n;
-        }
-      }
-      const indices = [];
-      for (let j = 0; j < grid.ny - 1; j++) {
-        for (let i = 0; i < grid.nx - 1; i++) {
-          const a = j * grid.nx + i, b = a + 1, c = a + grid.nx, d = c + 1;
-          indices.push(a, c, b, b, c, d);
-        }
-      }
-      geom.setAttribute('position', new THREE.BufferAttribute(verts, 3));
-      geom.setIndex(indices);
-      geom.computeVertexNormals();
-      terrainObject = new THREE.Mesh(
-        geom,
-        new THREE.MeshStandardMaterial({ color: 0x5c685e, roughness: 0.9, metalness: 0.05, side: THREE.DoubleSide })
-      );
-      layerGroups.terrain.add(terrainObject);
-    }
+    const loadedTerrain = await loadTerrainObject({
+      hasGlb: ep.hasGlb,
+      glbUrl: ep.glbUrl,
+      loadGlbAuth,
+      fallbackTerrainGrid: newReplay.viewerContext.fallbackTerrainGrid,
+      terrainGroup: layerGroups.terrain,
+      onStatus: (msg) => { statusEl.textContent = msg; },
+    });
+    const terrainObject = loadedTerrain.terrainObject;
+    const box = loadedTerrain.box;
+    sceneCenter = loadedTerrain.sceneCenter;
+    sceneSize = loadedTerrain.sceneSize;
+    terrainMinY = loadedTerrain.terrainMinY;
+    fitSunShadow(box);
 
-    const box = new THREE.Box3().setFromObject(layerGroups.terrain);
-    sceneCenter = box.getCenter(new THREE.Vector3());
-    sceneSize = Math.max(1500, box.getSize(new THREE.Vector3()).length());
-    terrainMinY = box.min.y;
+    if (
+      (newReplay.environment?.enrichment?.gebco?.seaFraction ?? 0) > 0 ||
+      newReplay.environment?.biome === 'industrial_coast' ||
+      newReplay.viewerContext?.hasCoastalSea ||
+      box.min.y < -0.5
+    ) {
+      coastalWater = buildCoastalWater(newReplay.viewerContext?.boundsEnu, -0.3);
+      if (coastalWater) layerGroups.terrain.add(coastalWater.mesh);
+    }
 
     // Optional Sentinel-2 optical texture drape
     if (ep.hasImagery && terrainObject) {
       try {
         statusEl.textContent = 'Draping Sentinel-2 optical imagery…';
-        const imgData = await (await fetch(ep.imageryUrl, { headers: apiHeaders() })).json();
-        const rawBytes = Uint8Array.from(atob(imgData.texture), (c) => c.charCodeAt(0));
-        const bitmap = await createImageBitmap(new Blob([rawBytes], { type: 'image/png' }), { imageOrientation: 'flipY' });
-        const texture = new THREE.Texture(bitmap);
-        texture.colorSpace = THREE.SRGBColorSpace;
-        texture.flipY = false;
-        texture.minFilter = THREE.NearestFilter;
-        texture.magFilter = THREE.NearestFilter;
-        texture.generateMipmaps = false;
-        texture.needsUpdate = true;
-
-        const [west, south, east, north] = imgData.bounds;
-        const origin = newReplay.viewerContext.origin;
-        const mat = new THREE.MeshBasicMaterial({
-          map: texture, alphaTest: 0.4, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
-        });
-        terrainObject.traverse((o) => {
-          if (!o.isMesh) return;
-          const g = o.geometry.clone();
-          const pos = g.getAttribute('position');
-          const uv = new Float32Array(pos.count * 2);
-          for (let i = 0; i < pos.count; i++) {
-            const [lon, lat] = threeToLonLat(origin, pos.getX(i), pos.getY(i), pos.getZ(i));
-            uv[2 * i] = (lon - west) / (east - west);
-            uv[2 * i + 1] = 1 - (north - lat) / (north - south);
-          }
-          g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-          layerGroups.imagery.add(new THREE.Mesh(g, mat));
-        });
-        document.getElementById('tog-imagery').disabled = false;
+        const rawImg = await (await fetch(ep.imageryUrl, { headers: apiHeaders() })).json();
+        const imgData = rawImg?.data || rawImg;
+        if (await drapeImageryOnTerrain(terrainObject, imgData, newReplay.viewerContext.origin, layerGroups.imagery, renderer)) {
+          document.getElementById('tog-imagery').disabled = false;
+        }
       } catch (e) {
         console.warn('Optical drape skipped:', e);
       }
@@ -636,41 +554,14 @@ async function init() {
       document.getElementById('tog-imagery').disabled = true;
     }
 
-    // Derived 3D Building volumes
-    const bldgs = newReplay.viewerContext.buildings || [];
-    const positions = [], normals = [];
-    const addQuad = (a, b, c, d, nx, ny, nz) => {
-      positions.push(...a, ...b, ...c, ...a, ...c, ...d);
-      for (let k = 0; k < 6; k++) normals.push(nx, ny, nz);
-    };
-    for (const b of bldgs) {
-      const ring = b.ring, y0 = b.baseUp, y1 = b.baseUp + b.heightM;
-      for (let i = 0; i < ring.length - 1; i++) {
-        const [e0, n0] = ring[i], [e1, n1] = ring[i + 1];
-        const dx = e1 - e0, dz = -(n1 - n0), len = Math.hypot(dx, dz) || 1;
-        addQuad([e0, y0, -n0], [e1, y0, -n1], [e1, y1, -n1], [e0, y1, -n0], -dz / len, 0, dx / len);
-      }
-      let ce = 0, cn = 0;
-      const m = ring.length - 1;
-      for (let i = 0; i < m; i++) { ce += ring[i][0]; cn += ring[i][1]; }
-      ce /= m; cn /= m;
-      for (let i = 0; i < m; i++) {
-        const [e0, n0] = ring[i], [e1, n1] = ring[i + 1];
-        positions.push(ce, y1, -cn, e0, y1, -n0, e1, y1, -n1);
-        normals.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
-      }
-    }
-    if (positions.length > 0) {
-      const geom = new THREE.BufferGeometry();
-      geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-      geom.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-      layerGroups.buildings.add(
-        new THREE.Mesh(
-          geom,
-          new THREE.MeshStandardMaterial({ color: 0x9aaec2, roughness: 0.68, metalness: 0.12, transparent: true, opacity: 0.74, side: THREE.DoubleSide })
-        )
-      );
-    }
+    // Batched procedural 3D building volumes (binary EMADBLD1 preferred, JSON fallback)
+    buildingsHandle = await mountBuildingsLayer({
+      buildingsUrl: ep.buildingsUrl,
+      headers: apiHeaders(),
+      fallbackBuildings: newReplay.viewerContext.buildings || [],
+      targetGroup: layerGroups.buildings,
+      options: { opacity: 0.86, colorMode: buildingColorMode },
+    });
 
     // Draped OSM roads
     const segs = [];
@@ -1847,12 +1738,7 @@ async function init() {
     const tag = e.target?.tagName?.toLowerCase();
     if (tag === 'input' || tag === 'select' || tag === 'textarea') return;
     const k = e.key.toLowerCase();
-    if (['w', 'a', 's', 'd', 'q', 'e'].includes(k)) {
-      keysHeld.add(k);
-      followMode = null;
-      camTransition = null;
-      return;
-    }
+    if (freeFly.handleKeyDown(k)) return;
     if (e.code === 'Space') { e.preventDefault(); setPlaying(!playing); }
     else if (e.key === 'ArrowLeft') { e.preventDefault(); setPlaying(false); simTime = Math.max(0, simTime - (e.shiftKey ? 2.0 : 0.5)); updateAtTime(simTime); }
     else if (e.key === 'ArrowRight') { e.preventDefault(); setPlaying(false); simTime = Math.min(maxTime, simTime + (e.shiftKey ? 2.0 : 0.5)); updateAtTime(simTime); }
@@ -1866,12 +1752,20 @@ async function init() {
     else if (k === '5') setCamImpact();
     else if (k === '6') setCamTopDown();
   });
-  window.addEventListener('keyup', (e) => keysHeld.delete(e.key.toLowerCase()));
+  window.addEventListener('keyup', (e) => freeFly.handleKeyUp(e.key));
 
   window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  document.querySelectorAll('#bottom-bar button[data-bld-mode]').forEach((b) => {
+    b.onclick = () => {
+      buildingColorMode = Number(b.dataset.bldMode) || 0;
+      document.querySelectorAll('#bottom-bar button[data-bld-mode]').forEach((x) => x.classList.toggle('active', x === b));
+      buildingsHandle?.setColorMode(buildingColorMode);
+    };
   });
 
   // Initial bundle load
@@ -1880,42 +1774,16 @@ async function init() {
 
   // Main render loop
   let lastFrame = performance.now();
-  const fwdVec = new THREE.Vector3();
-  const rightVec = new THREE.Vector3();
   function animate(now) {
     requestAnimationFrame(animate);
     const dtWall = Math.min(0.1, (now - lastFrame) / 1000);
     lastFrame = now;
 
     if (radarRotor) radarRotor.rotation.y += dtWall * 1.9;
+    if (coastalWater) coastalWater.update(now * 0.001);
 
-    // Smooth eased camera preset transitions
-    if (camTransition) {
-      camTransition.t += dtWall;
-      const u = Math.min(1, camTransition.t / camTransition.dur);
-      const ease = 1 - Math.pow(1 - u, 3);
-      camera.position.lerpVectors(camTransition.startPos, camTransition.endPos, ease);
-      controls.target.lerpVectors(camTransition.startTarget, camTransition.endTarget, ease);
-      if (u >= 1) camTransition = null;
-    }
-
-    // WASD / QE free-fly pan
-    if (keysHeld.size > 0) {
-      const flySpeed = Math.max(450, camera.position.distanceTo(controls.target) * 0.65) * dtWall;
-      camera.getWorldDirection(fwdVec);
-      fwdVec.y = 0;
-      if (fwdVec.lengthSq() > 1e-6) fwdVec.normalize();
-      rightVec.crossVectors(fwdVec, new THREE.Vector3(0, 1, 0)).normalize();
-      const move = new THREE.Vector3();
-      if (keysHeld.has('w')) move.addScaledVector(fwdVec, flySpeed);
-      if (keysHeld.has('s')) move.addScaledVector(fwdVec, -flySpeed);
-      if (keysHeld.has('d')) move.addScaledVector(rightVec, flySpeed);
-      if (keysHeld.has('a')) move.addScaledVector(rightVec, -flySpeed);
-      if (keysHeld.has('e')) move.y += flySpeed * 0.7;
-      if (keysHeld.has('q')) move.y -= flySpeed * 0.7;
-      camera.position.add(move);
-      controls.target.add(move);
-    }
+    camAnim.step(dtWall);
+    freeFly.step(dtWall);
 
     if (playing && currentRun) {
       simTime += dtWall * speed;

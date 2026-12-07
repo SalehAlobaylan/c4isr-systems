@@ -316,6 +316,16 @@ class SalvoService:
         imagery = preset.imagery_path if (preset and preset.imagery_path and preset.imagery_path.is_file()) else None
         return self.runs_root / job_id, glb, imagery
 
+    def run_buildings_binary(self, job_id: str, *, max_buildings: int = 50_000) -> bytes | None:
+        rec = self.get_run(job_id)
+        if rec is None:
+            return None
+        env_id = str(rec.get("environmentId", ""))
+        if env_id not in self._presets:
+            return None
+        _, env = self._get_env(env_id)
+        return env.export_buildings_binary(max_buildings=max_buildings)
+
     def build_scenario(self, payload: dict[str, Any]) -> tuple[BiomePreset, EnvironmentModel, SalvoScenarioSpec]:
         env_id = str(payload.get("environmentId") or next(iter(self._presets)))
         preset, env = self._get_env(env_id)
@@ -468,7 +478,6 @@ class SalvoService:
             job_id = "salvjob_" + secrets.token_hex(6)
 
         run_dir = self.runs_root / job_id
-        run_dir.mkdir(parents=True, exist_ok=True)
         now_iso = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
         rec: dict[str, Any] = {
             "jobId": job_id,
@@ -490,8 +499,11 @@ class SalvoService:
         }
         cancel_ev = threading.Event()
         with self._jobs_lock:
+            if job_id in self._jobs:
+                raise ValueError(f"Duplicate jobId: {job_id}")
             self._jobs[job_id] = rec
             self._cancel_flags[job_id] = cancel_ev
+        run_dir.mkdir(parents=True, exist_ok=True)
         (run_dir / "job.json").write_text(json.dumps(rec, indent=2), encoding="utf-8")
 
         # Optional ML debris surrogate if trained in Phase 6

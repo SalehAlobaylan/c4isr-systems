@@ -76,6 +76,12 @@ class ObstructionGrid:
         src = self.surface if buildings else self.terrain
         return src[j, i], inside
 
+    def building_height_at(self, east: np.ndarray, north: np.ndarray) -> np.ndarray:
+        """Return vectorized above-terrain building obstruction heights in metres (0.0 outside grid)."""
+        surf, inside = self.sample(east, north, buildings=True)
+        terr, _ = self.sample(east, north, buildings=False)
+        return np.where(inside, np.maximum(0.0, surf - terr), 0.0).astype(np.float32)
+
     def height_at(self, east: float, north: float, *, buildings: bool = True) -> float:
         vals, _ = self.sample(np.asarray([east]), np.asarray([north]), buildings=buildings)
         return float(vals[0])

@@ -2,11 +2,14 @@ package reference
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -304,6 +307,37 @@ func (s *Service) mapFeatures(ctx context.Context, family string, q url.Values, 
 	return out, nil
 }
 
+func referenceTileQuery(z int) string {
+	geomExpr := "ST_Transform(f.geometry,3857)"
+	if z < 12 {
+		// Simplify geometry to ~0.75 px tolerance in EPSG:3857 metres at overview zooms.
+		geomExpr = "ST_SimplifyPreserveTopology(ST_Transform(f.geometry,3857),(40075016.685/(256.0*power(2,$1::float8)))*0.75)"
+	}
+	return `WITH tile AS(SELECT ST_TileEnvelope($1,$2,$3) b), features AS(SELECT f.feature_id, f.dataset_id,f.properties,ST_AsMVTGeom(` + geomExpr + `,t.b,4096,64,true) geom FROM reference_features f,tile t WHERE f.dataset_id=ANY($4::text[]) AND f.geometry&&ST_Transform(ST_Expand(t.b,(ST_XMax(t.b)-ST_XMin(t.b))*.02),4326)) SELECT ST_AsMVT(features,'reference',4096,'geom') FROM features`
+}
+
+func referenceETagMatches(header, etag string) bool {
+	if strings.TrimSpace(header) == "" || etag == "" {
+		return false
+	}
+	for _, part := range strings.Split(header, ",") {
+		tag := strings.TrimSpace(part)
+		if tag == "*" || tag == etag || tag == "W/"+etag || strings.TrimPrefix(tag, "W/") == etag {
+			return true
+		}
+	}
+	return false
+}
+
+func referenceTileETag(z, x, y int, ids []string, data []byte) string {
+	sorted := slices.Clone(ids)
+	slices.Sort(sorted)
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%d/%d/%d/%s|", z, x, y, strings.Join(sorted, ","))
+	h.Write(data)
+	return `"` + hex.EncodeToString(h.Sum(nil)[:16]) + `"`
+}
+
 func (h *Handler) mountMap(r chi.Router) {
 	r.Get("/map/features", func(w http.ResponseWriter, r *http.Request) {
 		v, e := h.s.MapFeatures(r.Context(), r.URL.Query().Get("family"), r.URL.Query())
@@ -327,13 +361,19 @@ func (h *Handler) mountMap(r chi.Router) {
 			return
 		}
 		var data []byte
-		e := db.Scoped(h.s.pool).QueryRow(r.Context(), `WITH tile AS(SELECT ST_TileEnvelope($1,$2,$3) b), features AS(SELECT f.feature_id, f.dataset_id,f.properties,ST_AsMVTGeom(ST_Transform(f.geometry,3857),t.b,4096,64,true) geom FROM reference_features f,tile t WHERE f.dataset_id=ANY($4::text[]) AND f.geometry&&ST_Transform(ST_Expand(t.b,(ST_XMax(t.b)-ST_XMin(t.b))*.02),4326)) SELECT ST_AsMVT(features,'reference',4096,'geom') FROM features`, z, x, y, ids).Scan(&data)
+		e := db.Scoped(h.s.pool).QueryRow(r.Context(), referenceTileQuery(z), z, x, y, ids).Scan(&data)
 		if e != nil {
 			httpx.Error(w, e)
 			return
 		}
+		etag := referenceTileETag(z, x, y, ids, data)
 		w.Header().Set("Content-Type", "application/vnd.mapbox-vector-tile")
-		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("Cache-Control", "private, no-cache")
+		w.Header().Set("ETag", etag)
+		if referenceETagMatches(r.Header.Get("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 		w.WriteHeader(200)
 		_, _ = w.Write(data)
 	})

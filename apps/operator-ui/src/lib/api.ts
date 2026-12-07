@@ -433,6 +433,23 @@ export function createAPI(resource?: Resource, signal?: AbortSignal) {
       if(!body)throw new Error('The display stream is unavailable.')
       return {body,etag:result.response.headers.get('ETag')}
     },
+    environmentDisplayContentRange:async(id:string,offset:number,length:number,expectedEtag?:string,signal?:AbortSignal)=>{
+      const end=Math.max(offset,offset+length-1)
+      const normalized=expectedEtag?.trim()
+      const expected=normalized?(normalized.startsWith('"')?normalized:`"${normalized}"`):undefined
+      const result=await apiClient.GET('/api/v1/environment-displays/{id}/content',{
+        params:{path:{id},header:{Range:`bytes=${offset}-${end}`,...(expected?{'If-Range':expected}:{})}},
+        parseAs:'arrayBuffer',
+        signal,
+      })
+      const data=await unwrapScoped(Promise.resolve(result)) as unknown as ArrayBuffer
+      const etag=result.response.headers.get('ETag')
+      if(expected&&etag&&etag.trim()!==expected){
+        throw new Error(`ETag mismatch for environment display ${id}: expected ${expected}, got ${etag}`)
+      }
+      const bytes=result.response.status===200?data.slice(offset,offset+length):data
+      return {data:bytes,etag:etag??undefined}
+    },
     reviewEnvironment:(id:string,action:'verify'|'release'|'withdraw',body:components['schemas']['EnvironmentReview'],signal?:AbortSignal)=> {
       const params={path:{id}}
       if(action==='verify')return unwrapScoped(apiClient.POST('/api/v1/environment-releases/{id}/verify',{params,body,signal}))

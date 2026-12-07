@@ -102,7 +102,8 @@ function Viewer({issuance, navigation}: {issuance: Issuance; navigation: Navigat
   const terrain = issuance.displays.find(display => display.recipe === 'terrain-glb-v1' || display.recipe === 'terrain-glb-v2')!
   const groundTerrain = issuance.displays.find(display => display.recipe === 'ground-glb-v1')
   const rasterLayers = new Set<SceneLayer>(['imagery', 'land-cover', 'ground-delta', 'radar'])
-  const streets = issuance.displays.find(display => display.recipe === 'street-pmtiles-v1')
+  const streets = issuance.displays.find(display => display.recipe === 'street-pmtiles-v2') ??
+    issuance.displays.find(display => display.recipe === 'street-pmtiles-v1')
   const overlays = (Object.keys(previewLayers) as SceneLayer[]).flatMap(layer => {
     const display = issuance.displays.find(display => display.recipe === previewLayers[layer].recipe)
     return display ? [{layer, display}] : []

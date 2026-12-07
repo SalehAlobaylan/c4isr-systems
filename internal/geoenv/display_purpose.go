@@ -88,10 +88,20 @@ func displayPurpose(d Display, format displayEncoding) DisplayPurpose {
 		case "ground-delta-display-v1":
 			purpose.Limitations = append(purpose.Limitations,
 				"Delta colouring is display-only; native values require the ground and surface members.")
+		case "deconstruct-masks-v1":
+			purpose.Limitations = append(purpose.Limitations,
+				"Normalized 8-bit strata masks and siting suitability scores are visual decision aids; inspect native source members for engineering measurements.")
 		}
 	case "display-pmtiles":
 		purpose.Limitations = append(purpose.Limitations,
 			"Tiled display generalization omits features according to the display budget.")
+	case "display-buildings-bin":
+		purpose.FeatureMapping = "index:sourceId"
+		purpose.Limitations = append(purpose.Limitations,
+			"Batched 3D building volumes are visual extrusions derived from source or height heuristics; inspect buildings or surface members for native values.")
+	case "display-exposure-bin":
+		purpose.Limitations = append(purpose.Limitations,
+			"Packed exposure density cells are visual reference approximations; inspect native source members for authoritative counts.")
 	}
 	return purpose
 }

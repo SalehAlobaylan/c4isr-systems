@@ -1,7 +1,21 @@
 import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { SimAssetRegistry } from '../shared/sim-asset-loader.js';
+import { mountBuildingsLayer } from '../shared/building-renderer.js';
+import {
+  createActiveZoneMinimap,
+  createHeroParcelTwin,
+  createSensorFrustum,
+} from '../shared/frustum-drape.js';
+import {
+  attachFreeFlyControls,
+  buildCoastalWater,
+  createSimRendererScene,
+  disposeGroup,
+  drapeImageryOnTerrain,
+  enuToThree,
+  loadTerrainObject,
+} from '../shared/scene-core.js';
 
 const API_BASE = (() => {
   const p = window.location.pathname;
@@ -26,47 +40,6 @@ async function loadGlbAuth(url) {
 }
 
 const salvoAssets = new SimAssetRegistry({ apiBase: API_BASE, getHeaders: apiHeaders });
-
-function enuToThree(p) {
-  return new THREE.Vector3(p[0], p[2], -p[1]);
-}
-
-const WGS84_A = 6378137;
-const WGS84_E2 = 6.6943799901413165e-3;
-const DEG2RAD = Math.PI / 180;
-
-function threeToLonLat(origin, east, up, south) {
-  const lng = origin[0] * DEG2RAD;
-  const lat = origin[1] * DEG2RAD;
-  const height = origin[2];
-  const sin = Math.sin(lat), cos = Math.cos(lat);
-  const prime = WGS84_A / Math.sqrt(1 - WGS84_E2 * sin * sin);
-  const along = (prime + height) * cos + up * cos + south * sin;
-  const x = along * Math.cos(lng) - east * Math.sin(lng);
-  const y = along * Math.sin(lng) + east * Math.cos(lng);
-  const z = (prime * (1 - WGS84_E2) + height + up) * sin - south * cos;
-  const dist = Math.hypot(x, y);
-  let angle = Math.atan2(z, dist * (1 - WGS84_E2));
-  for (let i = 0; i < 5; i++) {
-    const s = Math.sin(angle);
-    angle = Math.atan2(z + WGS84_E2 * WGS84_A * s / Math.sqrt(1 - WGS84_E2 * s * s), dist);
-  }
-  return [Math.atan2(y, x) / DEG2RAD, angle / DEG2RAD];
-}
-
-function disposeGroup(group) {
-  group.traverse((obj) => {
-    if (obj.geometry) obj.geometry.dispose();
-    if (obj.material) {
-      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-      for (const m of mats) {
-        if (m.map) m.map.dispose();
-        m.dispose();
-      }
-    }
-  });
-  group.clear();
-}
 
 const THREAT_COLORS = {
   ballistic_missile: 0xff3b5c,
@@ -164,6 +137,7 @@ async function resolveEndpoint(stageEl) {
     replayUrl: `${API_BASE}/runs/${encodeURIComponent(jobId)}/replay.json`,
     glbUrl: `${API_BASE}/runs/${encodeURIComponent(jobId)}/terrain.glb`,
     imageryUrl: `${API_BASE}/runs/${encodeURIComponent(jobId)}/imagery.json`,
+    buildingsUrl: `${API_BASE}/runs/${encodeURIComponent(jobId)}/buildings.bin`,
   };
 }
 
@@ -173,27 +147,14 @@ async function main() {
   const statusEl = document.getElementById('status-line');
   const container = document.getElementById('viewport');
 
-  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-  renderer.setSize(window.innerWidth, window.innerHeight);
-  renderer.setClearColor(0x071018);
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.08;
-  container.appendChild(renderer.domElement);
-
-  const scene = new THREE.Scene();
-  scene.fog = new THREE.FogExp2(0x071018, 0.00003);
-
-  const camera = new THREE.PerspectiveCamera(48, window.innerWidth / window.innerHeight, 2, 95000);
-  const controls = new OrbitControls(camera, renderer.domElement);
-  controls.enableDamping = true;
-  controls.dampingFactor = 0.08;
-  controls.maxPolarAngle = Math.PI * 0.495;
-
-  scene.add(new THREE.HemisphereLight(0xd9ecff, 0x3b352a, 1.5));
-  const sun = new THREE.DirectionalLight(0xfff4df, 1.75);
-  sun.position.set(2800, 6500, 2200);
-  scene.add(sun);
+  const { renderer, scene, camera, controls, fitSunShadow } = createSimRendererScene(container, {
+    clearColor: 0x071018,
+    fogDensity: 0.00003,
+    far: 95000,
+    maxPixelRatio: 1.5,
+    sunPosition: [2800, 6500, 2200],
+  });
+  let coastalWater = null;
 
   const groups = {
     terrain: new THREE.Group(),
@@ -254,6 +215,8 @@ async function main() {
 
   let replay = null;
   let loadedManifest = null;
+  let buildingsHandle = null;
+  let buildingColorMode = 0;
   let activePolicy = 'combinatorial_wta';
   let sceneCenter = new THREE.Vector3();
   let sceneSize = 6000;
@@ -268,105 +231,66 @@ async function main() {
   let debrisActors = [];
   let civilActors = [];
   let obsDotPool = [];
-  const keysHeld = new Set();
+  const freeFly = attachFreeFlyControls(camera, controls, {
+    minSpeed: 450,
+    distFactor: 0.45,
+    verticalScale: 1.0,
+  });
 
   async function loadEnvGeometry(rep, ep) {
     const sha = rep.environment.manifestSha256;
     if (loadedManifest === sha) return;
     loadedManifest = sha;
+    coastalWater = null;
+    if (buildingsHandle) {
+      buildingsHandle.dispose();
+      buildingsHandle = null;
+    }
     disposeGroup(groups.terrain);
     disposeGroup(groups.imagery);
     disposeGroup(groups.buildings);
     disposeGroup(groups.roads);
 
-    let terrainObj = null;
-    if (ep.hasGlb) {
-      const gltf = await loadGlbAuth(ep.glbUrl);
-      terrainObj = gltf.scene;
-      terrainObj.traverse((o) => {
-        if (o.isMesh) o.material = new THREE.MeshStandardMaterial({ color: 0x6f6858, roughness: 0.92, metalness: 0.05 });
-      });
-      groups.terrain.add(terrainObj);
-    } else {
-      const g = rep.viewerContext.fallbackTerrainGrid;
-      const geom = new THREE.BufferGeometry();
-      const verts = new Float32Array(g.nx * g.ny * 3);
-      let ptr = 0;
-      for (let j = 0; j < g.ny; j++) {
-        const n = g.northMin + (j / (g.ny - 1)) * (g.northMax - g.northMin);
-        for (let i = 0; i < g.nx; i++) {
-          const e = g.eastMin + (i / (g.nx - 1)) * (g.eastMax - g.eastMin);
-          verts[ptr++] = e; verts[ptr++] = g.up[j * g.nx + i]; verts[ptr++] = -n;
-        }
-      }
-      const idx = [];
-      for (let j = 0; j < g.ny - 1; j++) {
-        for (let i = 0; i < g.nx - 1; i++) {
-          const a = j * g.nx + i, b = a + 1, c = a + g.nx, d = c + 1;
-          idx.push(a, c, b, b, c, d);
-        }
-      }
-      geom.setAttribute('position', new THREE.BufferAttribute(verts, 3));
-      geom.setIndex(idx);
-      geom.computeVertexNormals();
-      terrainObj = new THREE.Mesh(geom, new THREE.MeshStandardMaterial({ color: 0x5c685e, roughness: 0.9, side: THREE.DoubleSide }));
-      groups.terrain.add(terrainObj);
-    }
+    const loadedTerrain = await loadTerrainObject({
+      hasGlb: ep.hasGlb,
+      glbUrl: ep.glbUrl,
+      loadGlbAuth,
+      fallbackTerrainGrid: rep.viewerContext.fallbackTerrainGrid,
+      terrainGroup: groups.terrain,
+    });
+    const terrainObj = loadedTerrain.terrainObject;
+    const box = loadedTerrain.box;
+    sceneCenter = loadedTerrain.sceneCenter;
+    sceneSize = Math.max(2000, loadedTerrain.sceneSize);
+    fitSunShadow(box);
 
-    const box = new THREE.Box3().setFromObject(groups.terrain);
-    sceneCenter = box.getCenter(new THREE.Vector3());
-    sceneSize = Math.max(2000, box.getSize(new THREE.Vector3()).length());
+    if (
+      (rep.environment?.enrichment?.gebco?.seaFraction ?? 0) > 0 ||
+      rep.environment?.biome === 'industrial_coast' ||
+      rep.viewerContext?.hasCoastalSea ||
+      box.min.y < -0.5
+    ) {
+      coastalWater = buildCoastalWater(rep.viewerContext?.boundsEnu, -0.3);
+      if (coastalWater) groups.terrain.add(coastalWater.mesh);
+    }
 
     if (ep.hasImagery && terrainObj) {
       try {
         const rawImg = await (await fetch(ep.imageryUrl, { headers: apiHeaders() })).json();
         const img = rawImg.data || rawImg;
-        if (img?.texture && img?.bounds) {
-          const rawBytes = Uint8Array.from(atob(img.texture), (c) => c.charCodeAt(0));
-          const bitmap = await createImageBitmap(new Blob([rawBytes], { type: 'image/png' }), { imageOrientation: 'flipY' });
-          const tex = new THREE.Texture(bitmap);
-          tex.colorSpace = THREE.SRGBColorSpace;
-          tex.flipY = false;
-          tex.needsUpdate = true;
-          const [west, south, east, north] = img.bounds;
-          const origin = rep.viewerContext.origin;
-          const mat = new THREE.MeshBasicMaterial({ map: tex, alphaTest: 0.4, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
-          terrainObj.traverse((o) => {
-            if (!o.isMesh) return;
-            const cg = o.geometry.clone();
-            const pos = cg.getAttribute('position');
-            const uv = new Float32Array(pos.count * 2);
-            for (let i = 0; i < pos.count; i++) {
-              const [lon, lat] = threeToLonLat(origin, pos.getX(i), pos.getY(i), pos.getZ(i));
-              uv[2 * i] = (lon - west) / (east - west);
-              uv[2 * i + 1] = 1 - (north - lat) / (north - south);
-            }
-            cg.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-            groups.imagery.add(new THREE.Mesh(cg, mat));
-          });
-        }
+        await drapeImageryOnTerrain(terrainObj, img, rep.viewerContext.origin, groups.imagery, renderer);
       } catch {
         /* ignore imagery errors */
       }
     }
 
-    const bldgs = rep.viewerContext.buildings || [];
-    const pos = [], norm = [];
-    for (const b of bldgs) {
-      const ring = b.ring, y0 = b.baseUp, y1 = b.baseUp + b.heightM;
-      for (let i = 0; i < ring.length - 1; i++) {
-        const [e0, n0] = ring[i], [e1, n1] = ring[i + 1];
-        const dx = e1 - e0, dz = -(n1 - n0), l = Math.hypot(dx, dz) || 1;
-        pos.push(e0, y0, -n0, e1, y0, -n1, e1, y1, -n1, e0, y0, -n0, e1, y1, -n1, e0, y1, -n0);
-        for (let k = 0; k < 6; k++) norm.push(-dz / l, 0, dx / l);
-      }
-    }
-    if (pos.length) {
-      const bg = new THREE.BufferGeometry();
-      bg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-      bg.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
-      groups.buildings.add(new THREE.Mesh(bg, new THREE.MeshStandardMaterial({ color: 0x9aaec2, roughness: 0.7, transparent: true, opacity: 0.72, side: THREE.DoubleSide })));
-    }
+    buildingsHandle = await mountBuildingsLayer({
+      buildingsUrl: ep.buildingsUrl,
+      headers: apiHeaders(),
+      fallbackBuildings: rep.viewerContext.buildings || [],
+      targetGroup: groups.buildings,
+      options: { opacity: 0.84, colorMode: buildingColorMode },
+    });
 
     const rSegs = [];
     for (const rd of rep.viewerContext.roads || []) {
@@ -449,12 +373,13 @@ async function main() {
     debrisActors = [];
     civilActors = [];
     obsDotPool = [];
+    liveIntPool = [];
 
     // Assets
     for (const a of replay.assets || []) {
       const p = enuToThree(a.enu);
-      const hub = new THREE.Mesh(new THREE.CylinderGeometry(24, 34, 65, 6), new THREE.MeshStandardMaterial({ color: 0xf472b6, emissive: 0x831843, roughness: 0.3 }));
-      hub.position.set(p.x, p.y + 32, p.z);
+      const hub = createHeroParcelTwin(a, { accentColor: 0xf472b6, scale: 1.35 });
+      hub.position.copy(p);
       groups.sites.add(hub);
       const ring = makeCircle(a.radiusM, 0xf472b6, 12);
       ring.position.copy(p);
@@ -470,6 +395,18 @@ async function main() {
       const m = salvoAssets.instantiate(role, { fallbackNode: fallback, accentColor: col });
       m.position.copy(p);
       groups.sites.add(m);
+      if (s.type === 'eo_ir') {
+        const siteUp = Number.isFinite(Number(s.siteUpM)) ? Number(s.siteUpM) : Math.max(0, Number(s.enu?.[2] || 0) - Number(s.mastAglM || 0));
+        groups.sites.add(createSensorFrustum({
+          id: s.id,
+          enu: [s.enu[0], s.enu[1], siteUp],
+          mastHeightM: s.mastAglM || 18,
+          bearingDeg: s.sectorCenterDeg ?? 45,
+          hFovDeg: Math.min(95, Math.max(24, s.sectorWidthDeg || 48)),
+          maxRangeM: Math.min(s.maxRangeM || 2800, 3500),
+          type: s.type,
+        }, { color: col, opacity: 0.32 }));
+      }
     }
 
     // Batteries & range rings (available in both Debrief & Operator COP via ownForceTelemetry)
@@ -1454,6 +1391,13 @@ async function main() {
     if (liveSession) void controlLiveSession('speed', playSpeed);
   };
   document.querySelectorAll('#dock button[data-cam]').forEach((b) => { b.onclick = () => moveCamera(b.dataset.cam); });
+  document.querySelectorAll('#dock button[data-bld-mode]').forEach((b) => {
+    b.onclick = () => {
+      buildingColorMode = Number(b.dataset.bldMode) || 0;
+      document.querySelectorAll('#dock button[data-bld-mode]').forEach((x) => x.classList.toggle('active', x === b));
+      buildingsHandle?.setColorMode(buildingColorMode);
+    };
+  });
 
   document.getElementById('btn-view-operator').onclick = async () => {
     if (liveSession) await stopLiveSession();
@@ -1519,7 +1463,7 @@ async function main() {
   window.addEventListener('keydown', (e) => {
     if (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target?.tagName)) return;
     const k = e.key.toLowerCase();
-    if ('wasdqe'.includes(k)) keysHeld.add(k);
+    freeFly.handleKeyDown(k);
     if (k === ' ') { e.preventDefault(); togglePlay(); }
     if (k === 'h') toggleHud();
     if (k === '1') moveCamera('overview');
@@ -1527,35 +1471,76 @@ async function main() {
     if (k === '3') moveCamera('hub');
     if (k === '4') moveCamera('ingress');
   });
-  window.addEventListener('keyup', (e) => keysHeld.delete(e.key.toLowerCase()));
+  window.addEventListener('keyup', (e) => freeFly.handleKeyUp(e.key));
   window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
   });
 
+  const activeMinimap = createActiveZoneMinimap({
+    title: 'Active Zone',
+    onFocusEnu(east, north) {
+      const offset = camera.position.clone().sub(controls.target);
+      controls.target.set(east, controls.target.y, -north);
+      camera.position.copy(controls.target).add(offset);
+      controls.update();
+    },
+  });
+  const togMinimap = document.getElementById('tog-minimap');
+  if (togMinimap) {
+    togMinimap.onchange = () => {
+      activeMinimap.el.style.display = togMinimap.checked ? '' : 'none';
+    };
+  }
   const clock = new THREE.Clock();
-  function animate() {
+  let lastMinimapDraw = 0;
+  function animate(now = performance.now()) {
     requestAnimationFrame(animate);
     const dt = Math.min(clock.getDelta(), 0.1);
-    if (keysHeld.size > 0) {
-      const spd = Math.max(450, camera.position.distanceTo(controls.target) * 0.45) * dt;
-      const fwd = new THREE.Vector3();
-      camera.getWorldDirection(fwd); fwd.y = 0; if (fwd.lengthSq() > 1e-6) fwd.normalize();
-      const right = new THREE.Vector3().crossVectors(fwd, new THREE.Vector3(0, 1, 0)).normalize();
-      const d = new THREE.Vector3();
-      if (keysHeld.has('w')) d.addScaledVector(fwd, spd);
-      if (keysHeld.has('s')) d.addScaledVector(fwd, -spd);
-      if (keysHeld.has('d')) d.addScaledVector(right, spd);
-      if (keysHeld.has('a')) d.addScaledVector(right, -spd);
-      if (keysHeld.has('e')) d.y += spd;
-      if (keysHeld.has('q')) d.y -= spd;
-      camera.position.add(d); controls.target.add(d);
-    }
+    if (coastalWater) coastalWater.update(now * 0.001);
+    freeFly.step(dt);
     if (playing && replay && !liveSession) {
       simTime += dt * playSpeed * 3.5;
       if (simTime > maxTime) simTime = 0;
       updateAtTime(simTime);
+    }
+    if (
+      replay &&
+      !document.body.classList.contains('hud-hidden') &&
+      activeMinimap.el.style.display !== 'none' &&
+      now - lastMinimapDraw >= 100
+    ) {
+      lastMinimapDraw = now;
+      const sites = [
+        ...(replay.assets || []).map((a) => ({ east: a.enu[0], north: a.enu[1], color: '#f472b6' })),
+        ...(replay.sensors || []).map((s) => ({ east: s.enu[0], north: s.enu[1], color: '#38bdf8' })),
+      ];
+      const actors = [];
+      for (const ca of civilActors) {
+        if (ca.group?.position) {
+          actors.push({ east: ca.group.position.x, north: -ca.group.position.z, color: '#fbbf24' });
+        }
+      }
+      if (liveSession) {
+        for (const m of obsDotPool) {
+          if (m.visible && m.position) {
+            actors.push({ east: m.position.x, north: -m.position.z, color: '#38bdf8' });
+          }
+        }
+      } else if (groups.truth.visible) {
+        for (const ta of threatActors) {
+          if (ta.mesh?.visible && ta.mesh.position) {
+            actors.push({ east: ta.mesh.position.x, north: -ta.mesh.position.z, color: '#ef4444' });
+          }
+        }
+      }
+      activeMinimap.update({
+        boundsEnu: replay.viewerContext?.boundsEnu,
+        sites,
+        actors,
+        cameraEnu: [camera.position.x, -camera.position.z],
+      });
     }
     controls.update();
     renderer.render(scene, camera);

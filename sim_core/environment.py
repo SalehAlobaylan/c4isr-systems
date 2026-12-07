@@ -19,6 +19,7 @@ import json
 import math
 from pathlib import Path
 import re
+import threading
 from typing import Any
 import zipfile
 
@@ -325,6 +326,9 @@ class EnvironmentModel:
         self._road_tree: STRtree | None = None
         self._obs_grid: ObstructionGrid | None = None
         self.building_height_origins: dict[str, int] = {}
+        self._cache_lock = threading.RLock()
+        self._buildings_bin_cache: dict[int, bytes] = {}
+        self._exposure_grid_cache: dict[tuple[int, int], bytes] = {}
 
         if load_vectors:
             self._load_vectors()
@@ -566,9 +570,10 @@ class EnvironmentModel:
 
     # -- Fast ObstructionGrid accessor -----------------------------------
     def obstruction_grid(self, *, cell_m: float | None = None) -> ObstructionGrid:
-        if self._obs_grid is None or (cell_m is not None and abs(self._obs_grid.cell_m - cell_m) > 0.1):
-            self._obs_grid = ObstructionGrid(self, cell_m=cell_m)
-        return self._obs_grid
+        with self._cache_lock:
+            if self._obs_grid is None or (cell_m is not None and abs(self._obs_grid.cell_m - cell_m) > 0.1):
+                self._obs_grid = ObstructionGrid(self, cell_m=cell_m)
+            return self._obs_grid
 
     # -- Coordinate conversions ------------------------------------------
     def enu_to_lonlat_fast(self, east: np.ndarray, north: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -581,6 +586,12 @@ class EnvironmentModel:
     def geodetic_to_enu(self, lon: float, lat: float, ellipsoid_h: float = 0.0) -> tuple[float, float, float]:
         e, n, u = self._to_enu.transform(lon, lat, ellipsoid_h, errcheck=True)
         return float(e), float(n), float(u)
+
+    def geodetic_to_enu_arrays(
+        self, lon: np.ndarray, lat: np.ndarray, ellipsoid_h: np.ndarray | float = 0.0
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        e, n, u = self._to_enu.transform(lon, lat, ellipsoid_h, errcheck=True)
+        return np.asarray(e, dtype=np.float64), np.asarray(n, dtype=np.float64), np.asarray(u, dtype=np.float64)
 
     # -- Terrain, Population & Coastal queries ---------------------------
     def heights_at(self, east: np.ndarray, north: np.ndarray, *, fallback: float | None = None) -> np.ndarray:
@@ -947,3 +958,31 @@ class EnvironmentModel:
             "buildings": buildings_out,
             "roads": roads_out,
         }
+
+    def export_buildings_binary(self, *, max_buildings: int = 50_000) -> bytes:
+        """Export batched binary EMADBLD1 building mesh bytes (up to max_buildings)."""
+        cap = max(1, int(max_buildings))
+        with self._cache_lock:
+            cached = self._buildings_bin_cache.get(cap)
+            if cached is not None:
+                return cached
+        from .buildings_bin import encode_buildings_bin
+
+        raw = encode_buildings_bin(self.buildings, max_buildings=cap)
+        with self._cache_lock:
+            self._buildings_bin_cache[cap] = raw
+        return raw
+
+    def export_exposure_grid(self, *, nx: int = 128, ny: int = 128) -> bytes:
+        """Export packed EMADEXP1 binary grid for Web Worker iso-exposure queries."""
+        key = (max(2, int(nx)), max(2, int(ny)))
+        with self._cache_lock:
+            cached = self._exposure_grid_cache.get(key)
+            if cached is not None:
+                return cached
+        from .exposure_grid import encode_environment_exposure_grid
+
+        raw = encode_environment_exposure_grid(self, nx=key[0], ny=key[1])
+        with self._cache_lock:
+            self._exposure_grid_cache[key] = raw
+        return raw
