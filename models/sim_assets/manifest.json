@@ -1,0 +1,631 @@
+{
+  "schema": "emad.sim-asset-catalog.v1",
+  "generatedAt": "2026-12-06T17:43:53.244Z",
+  "recipeVersion": "emad-gltf-normalizer-v1",
+  "assets": {
+    "ballistic_missile": {
+      "role": "ballistic_missile",
+      "displayName": "Tactical Ballistic Missile (SRBM)",
+      "file": "ballistic_missile.glb",
+      "sha256": "4b3fbd26da4fb1c4547ae9c1513ed8b5d845dc0b7163bdcbbe597e1712b8bfcc",
+      "bytes": 222284,
+      "triangles": 3764,
+      "vertices": 2811,
+      "textureCount": 1,
+      "decodedTexturePixels": 1048576,
+      "profile": "sim-tactical-lod1",
+      "pivot": "center",
+      "boundsM": {
+        "widthX": 2.4465,
+        "heightY": 2.4391,
+        "lengthZ": 9.9,
+        "min": [
+          -1.2232617139816284,
+          -1.2195541858673096,
+          -4.949999809265137
+        ],
+        "max": [
+          1.2232617139816284,
+          1.2195541858673096,
+          4.949999809265137
+        ]
+      },
+      "tacticalScaleDefault": 12,
+      "trueMetricScale": 1,
+      "tintTargets": [
+        "emad_team_accent"
+      ],
+      "sourceOrigin": "trellis-local:microsoft/TRELLIS-image-large (trls_077e5e44ffb6)",
+      "licenseId": "TRELLIS-MIT-LOCAL",
+      "fidelity": "visual_only",
+      "computationalUse": false
+    },
+    "cruise_missile": {
+      "role": "cruise_missile",
+      "displayName": "Low-Altitude Cruise Missile",
+      "file": "cruise_missile.glb",
+      "sha256": "adf7f368d6a9805fce608c60a9b8313c208ac5d2dd15d7cb745a1cc50a0713a2",
+      "bytes": 257324,
+      "triangles": 4552,
+      "vertices": 3787,
+      "textureCount": 1,
+      "decodedTexturePixels": 1048576,
+      "profile": "sim-tactical-lod1",
+      "pivot": "center",
+      "boundsM": {
+        "widthX": 2.859,
+        "heightY": 1.5984,
+        "lengthZ": 6.2,
+        "min": [
+          -1.4295117855072021,
+          -0.7991997003555298,
+          -3.0999999046325684
+        ],
+        "max": [
+          1.4295117855072021,
+          0.7991997003555298,
+          3.0999999046325684
+        ]
+      },
+      "tacticalScaleDefault": 14,
+      "trueMetricScale": 1,
+      "tintTargets": [
+        "emad_team_accent"
+      ],
+      "sourceOrigin": "trellis-local:microsoft/TRELLIS-image-large (trls_c10ca51d5db5)",
+      "licenseId": "TRELLIS-MIT-LOCAL",
+      "fidelity": "visual_only",
+      "computationalUse": false
+    },
+    "one_way_uav": {
+      "role": "one_way_uav",
+      "displayName": "Delta-Wing One-Way UAV",
+      "file": "one_way_uav.glb",
+      "sha256": "aae6a91cfcde4f6e33f0bb0f36c059954a6bb4695cb176db6cb93f8606fcae15",
+      "bytes": 261948,
+      "triangles": 4524,
+      "vertices": 4346,
+      "textureCount": 1,
+      "decodedTexturePixels": 1048576,
+      "profile": "sim-tactical-lod1",
+      "pivot": "center",
+      "boundsM": {
+        "widthX": 2.3951,
+        "heightY": 1.0992,
+        "lengthZ": 3.4978,
+        "min": [
+          -1.1973143815994263,
+          -0.5495876669883728,
+          -1.747828483581543
+        ],
+        "max": [
+          1.1977781057357788,
+          0.5495876669883728,
+          1.75
+        ]
+      },
+      "tacticalScaleDefault": 18,
+      "trueMetricScale": 1,
+      "tintTargets": [
+        "emad_team_accent"
+      ],
+      "sourceOrigin": "trellis-local:microsoft/TRELLIS-image-large (trls_6d92dba89952)",
+      "licenseId": "TRELLIS-MIT-LOCAL",
+      "fidelity": "visual_only",
+      "computationalUse": false
+    },
+    "decoy": {
+      "role": "decoy",
+      "displayName": "Miniature RF Air-Launched Decoy",
+      "file": "decoy.glb",
+      "sha256": "51716bdcb4dee03ee0a329bace61954b98f73cfc9087f73c870459e0162ac797",
+      "bytes": 290196,
+      "triangles": 4524,
+      "vertices": 3626,
+      "textureCount": 1,
+      "decodedTexturePixels": 1048576,
+      "profile": "sim-tactical-lod1",
+      "pivot": "center",
+      "boundsM": {
+        "widthX": 1.6769,
+        "heightY": 0.5988,
+        "lengthZ": 2.45,
+        "min": [
+          -0.8384438753128052,
+          -0.2993977963924408,
+          -1.225000023841858
+        ],
+        "max": [
+          0.8384438753128052,
+          0.2993977963924408,
+          1.225000023841858
+        ]
+      },
+      "tacticalScaleDefault": 20,
+      "trueMetricScale": 1,
+      "tintTargets": [
+        "emad_team_accent"
+      ],
+      "sourceOrigin": "trellis-local:microsoft/TRELLIS-image-large (trls_4ac33e7112f8)",
+      "licenseId": "TRELLIS-MIT-LOCAL",
+      "fidelity": "visual_only",
+      "computationalUse": false
+    },
+    "interceptor": {
+      "role": "interceptor",
+      "displayName": "Guided Air-Defense Interceptor",
+      "file": "interceptor.glb",
+      "sha256": "dae78d5b1245b5ce9c834363b0b6b638196e0d3ddf4d707b060b3f27a112420f",
+      "bytes": 227396,
+      "triangles": 4552,
+      "vertices": 3111,
+      "textureCount": 1,
+      "decodedTexturePixels": 1048576,
+      "profile": "sim-tactical-lod1",
+      "pivot": "center",
+      "boundsM": {
+        "widthX": 1.2048,
+        "heightY": 1.2078,
+        "lengthZ": 6.3,
+        "min": [
+          -0.6023988127708435,
+          -0.6038976311683655,
+          -3.1500000953674316
+        ],
+        "max": [
+          0.6023551225662231,
+          0.6038976311683655,
+          3.1500000953674316
+        ]
+      },
+      "tacticalScaleDefault": 12,
+      "trueMetricScale": 1,
+      "tintTargets": [
+        "accent",
+        "emad_team_accent"
+      ],
+      "sourceOrigin": "trellis-local:microsoft/TRELLIS-image-large (trls_f72e164efeb7)",
+      "licenseId": "TRELLIS-MIT-LOCAL",
+      "fidelity": "visual_only",
+      "computationalUse": false
+    },
+    "tier1_sam": {
+      "role": "tier1_sam",
+      "displayName": "Tier-1 Long-Range SAM Launcher",
+      "file": "tier1_sam.glb",
+      "sha256": "0d0db294041cac255a982466a30e55ecfb9ce2b16186c655a972a2a32691cde7",
+      "bytes": 424876,
+      "triangles": 4549,
+      "vertices": 6713,
+      "textureCount": 1,
+      "decodedTexturePixels": 1048576,
+      "profile": "sim-tactical-lod1",
+      "pivot": "ground",
+      "boundsM": {
+        "widthX": 3.2188,
+        "heightY": 4.2712,
+        "lengthZ": 8.6664,
+        "min": [
+          -1.6244021654129028,
+          0.010197295807301998,
+          -4.33155632019043
+        ],
+        "max": [
+          1.594360589981079,
+          4.2814435958862305,
+          4.33480978012085
+        ]
+      },
+      "tacticalScaleDefault": 5.5,
+      "trueMetricScale": 1,
+      "tintTargets": [
+        "emad_team_accent"
+      ],
+      "sourceOrigin": "trellis-local:microsoft/TRELLIS-image-large (trls_e71af20c57ba)",
+      "licenseId": "TRELLIS-MIT-LOCAL",
+      "fidelity": "visual_only",
+      "computationalUse": false
+    },
+    "tier2_shorad": {
+      "role": "tier2_shorad",
+      "displayName": "Tier-2 Mobile SHORAD Battery",
+      "file": "tier2_shorad.glb",
+      "sha256": "018eaf6f02bdbfb6d8e39aad95dd5320816fe8a324b6685c8735a379aab63eed",
+      "bytes": 579608,
+      "triangles": 4360,
+      "vertices": 11848,
+      "textureCount": 1,
+      "decodedTexturePixels": 1048576,
+      "profile": "sim-tactical-lod1",
+      "pivot": "ground",
+      "boundsM": {
+        "widthX": 2.3316,
+        "heightY": 3.5831,
+        "lengthZ": 4.1585,
+        "min": [
+          -1.1658039093017578,
+          0.05333266034722328,
+          -2.0805838108062744
+        ],
+        "max": [
+          1.1658039093017578,
+          3.6364316940307617,
+          2.077958106994629
+        ]
+      },
+      "tacticalScaleDefault": 6,
+      "trueMetricScale": 1,
+      "tintTargets": [
+        "emad_team_accent"
+      ],
+      "sourceOrigin": "trellis-local:microsoft/TRELLIS-image-large (trls_8c3bf0a62511)",
+      "licenseId": "TRELLIS-MIT-LOCAL",
+      "fidelity": "visual_only",
+      "computationalUse": false
+    },
+    "tier3_point_defense": {
+      "role": "tier3_point_defense",
+      "displayName": "Tier-3 Point Defense Turret",
+      "file": "tier3_point_defense.glb",
+      "sha256": "1ece9eddb90d5c1f633e2b39aeb524d0d89c5eaad236f2981ae134f1265a28d8",
+      "bytes": 481976,
+      "triangles": 4431,
+      "vertices": 7700,
+      "textureCount": 1,
+      "decodedTexturePixels": 1048576,
+      "profile": "sim-tactical-lod1",
+      "pivot": "ground",
+      "boundsM": {
+        "widthX": 2.9324,
+        "heightY": 3.5889,
+        "lengthZ": 3.8118,
+        "min": [
+          -1.4639275074005127,
+          0.0010140311205759645,
+          -1.9059820175170898
+        ],
+        "max": [
+          1.4684242010116577,
+          3.58992600440979,
+          1.905860185623169
+        ]
+      },
+      "tacticalScaleDefault": 7,
+      "trueMetricScale": 1,
+      "tintTargets": [
+        "emad_team_accent"
+      ],
+      "sourceOrigin": "trellis-local:microsoft/TRELLIS-image-large (trls_aa6829984120)",
+      "licenseId": "TRELLIS-MIT-LOCAL",
+      "fidelity": "visual_only",
+      "computationalUse": false
+    },
+    "radar": {
+      "role": "radar",
+      "displayName": "3D Surveillance Phased-Array Radar",
+      "file": "radar.glb",
+      "sha256": "9e5b61bb66715c1d54d849ebd03580b060f98035497c11737a9f71ef4c377b5b",
+      "bytes": 423628,
+      "triangles": 4708,
+      "vertices": 6770,
+      "textureCount": 1,
+      "decodedTexturePixels": 1048576,
+      "profile": "sim-tactical-lod1",
+      "pivot": "ground",
+      "boundsM": {
+        "widthX": 3.6897,
+        "heightY": 3.7971,
+        "lengthZ": 8.4968,
+        "min": [
+          -1.8489564657211304,
+          0.013601027429103851,
+          -4.25
+        ],
+        "max": [
+          1.8406982421875,
+          3.810671091079712,
+          4.246755123138428
+        ]
+      },
+      "tacticalScaleDefault": 5.5,
+      "trueMetricScale": 1,
+      "tintTargets": [
+        "emad_team_accent"
+      ],
+      "sourceOrigin": "trellis-local:microsoft/TRELLIS-image-large (trls_406503230f4a)",
+      "licenseId": "TRELLIS-MIT-LOCAL",
+      "fidelity": "visual_only",
+      "computationalUse": false
+    },
+    "eo_ir": {
+      "role": "eo_ir",
+      "displayName": "EO/IR Optical Gimbal Mast",
+      "file": "eo_ir.glb",
+      "sha256": "244a8ead1ddff21c7bc082566684db1eebb0c83106c4774bc71ab57cfe3768e2",
+      "bytes": 401248,
+      "triangles": 4548,
+      "vertices": 6323,
+      "textureCount": 1,
+      "decodedTexturePixels": 1048576,
+      "profile": "sim-tactical-lod1",
+      "pivot": "ground",
+      "boundsM": {
+        "widthX": 4.28,
+        "heightY": 5.663,
+        "lengthZ": 4.1766,
+        "min": [
+          -2.1405954360961914,
+          0,
+          -2.0856261253356934
+        ],
+        "max": [
+          2.139371871948242,
+          5.663000106811523,
+          2.0909478664398193
+        ]
+      },
+      "tacticalScaleDefault": 6.5,
+      "trueMetricScale": 1,
+      "tintTargets": [
+        "emad_team_accent"
+      ],
+      "sourceOrigin": "trellis-local:microsoft/TRELLIS-image-large (trls_e49041b96b03)",
+      "licenseId": "TRELLIS-MIT-LOCAL",
+      "fidelity": "visual_only",
+      "computationalUse": false
+    },
+    "acoustic": {
+      "role": "acoustic",
+      "displayName": "Acoustic Direction-Finding Array",
+      "file": "acoustic.glb",
+      "sha256": "8a001aa46b69a98e99909676c3877f3d150d10fa7ed37b691c93236343fc3a59",
+      "bytes": 315188,
+      "triangles": 4548,
+      "vertices": 4758,
+      "textureCount": 1,
+      "decodedTexturePixels": 1048576,
+      "profile": "sim-tactical-lod1",
+      "pivot": "ground",
+      "boundsM": {
+        "widthX": 2.7659,
+        "heightY": 4.2436,
+        "lengthZ": 2.6441,
+        "min": [
+          -1.3853588104248047,
+          0.003436117898672819,
+          -1.3208897113800049
+        ],
+        "max": [
+          1.3805161714553833,
+          4.247061729431152,
+          1.3232591152191162
+        ]
+      },
+      "tacticalScaleDefault": 7,
+      "trueMetricScale": 1,
+      "tintTargets": [
+        "emad_team_accent"
+      ],
+      "sourceOrigin": "trellis-local:microsoft/TRELLIS-image-large (trls_5d2a54a86bfc)",
+      "licenseId": "TRELLIS-MIT-LOCAL",
+      "fidelity": "visual_only",
+      "computationalUse": false
+    },
+    "civilian_airliner": {
+      "role": "civilian_airliner",
+      "displayName": "Commercial Civilian Airliner",
+      "file": "civilian_airliner.glb",
+      "sha256": "dd8ebae30c347f1d7948e31b4159c3b1b103163c19d1d46f1b8e22abc4b2975e",
+      "bytes": 265004,
+      "triangles": 4524,
+      "vertices": 3426,
+      "textureCount": 1,
+      "decodedTexturePixels": 1048576,
+      "profile": "sim-tactical-lod1",
+      "pivot": "center",
+      "boundsM": {
+        "widthX": 38.2496,
+        "heightY": 9.1496,
+        "lengthZ": 37.5,
+        "min": [
+          -19.124814987182617,
+          -4.574816703796387,
+          -18.75
+        ],
+        "max": [
+          19.124814987182617,
+          4.574816703796387,
+          18.75
+        ]
+      },
+      "tacticalScaleDefault": 3.2,
+      "trueMetricScale": 1,
+      "tintTargets": [
+        "accent",
+        "emad_team_accent"
+      ],
+      "sourceOrigin": "trellis-local:microsoft/TRELLIS-image-large (trls_0969f9eb4ba8)",
+      "licenseId": "TRELLIS-MIT-LOCAL",
+      "fidelity": "visual_only",
+      "computationalUse": false
+    },
+    "commercial_vessel": {
+      "role": "commercial_vessel",
+      "displayName": "Commercial Coastal Cargo Vessel",
+      "file": "commercial_vessel.glb",
+      "sha256": "20e1cdedb70f17342f7dbef31c1f396818aa5aeef35ad13d3d43295cdd5e6e6d",
+      "bytes": 289488,
+      "triangles": 4513,
+      "vertices": 3763,
+      "textureCount": 1,
+      "decodedTexturePixels": 1048576,
+      "profile": "sim-tactical-lod1",
+      "pivot": "ground",
+      "boundsM": {
+        "widthX": 12.5589,
+        "heightY": 37.0045,
+        "lengthZ": 85,
+        "min": [
+          -6.2794294357299805,
+          0,
+          -42.5
+        ],
+        "max": [
+          6.2794294357299805,
+          37.004451751708984,
+          42.5
+        ]
+      },
+      "tacticalScaleDefault": 2,
+      "trueMetricScale": 1,
+      "tintTargets": [
+        "accent",
+        "emad_team_accent"
+      ],
+      "sourceOrigin": "trellis-local:microsoft/TRELLIS-image-large (trls_f64a9528786b)",
+      "licenseId": "TRELLIS-MIT-LOCAL",
+      "fidelity": "visual_only",
+      "computationalUse": false
+    },
+    "municipal_barrier_clean": {
+      "role": "municipal_barrier_clean",
+      "displayName": "Municipal Road Barrier (Clean)",
+      "file": "municipal_barrier_clean.glb",
+      "sha256": "8b307032591a266d89bbacd15bcfbbaf96de5ac8f1b97e98d5f98febf69da084",
+      "bytes": 510316,
+      "triangles": 13800,
+      "vertices": 9434,
+      "textureCount": 1,
+      "decodedTexturePixels": 1048576,
+      "profile": "sim-prop-lod0",
+      "pivot": "ground",
+      "boundsM": {
+        "widthX": 2.4644,
+        "heightY": 1.05,
+        "lengthZ": 0.685,
+        "min": [
+          -1.2322039604187012,
+          0,
+          -0.3425244688987732
+        ],
+        "max": [
+          1.232235312461853,
+          1.0499999523162842,
+          0.3425244688987732
+        ]
+      },
+      "tacticalScaleDefault": 3.5,
+      "trueMetricScale": 1,
+      "tintTargets": [],
+      "sourceOrigin": "trellis-local:microsoft/TRELLIS-image-large (trls_6bbe02fb430e)",
+      "licenseId": "TRELLIS-MIT-LOCAL",
+      "fidelity": "visual_only",
+      "computationalUse": false
+    },
+    "municipal_barrier_dusty": {
+      "role": "municipal_barrier_dusty",
+      "displayName": "Municipal Road Barrier (Dusty)",
+      "file": "municipal_barrier_dusty.glb",
+      "sha256": "262f3cd3e10d866a8c5e64832e539b5c57dbee9a244b002bdceea485babde84a",
+      "bytes": 465480,
+      "triangles": 13800,
+      "vertices": 8327,
+      "textureCount": 1,
+      "decodedTexturePixels": 1048576,
+      "profile": "sim-prop-lod0",
+      "pivot": "ground",
+      "boundsM": {
+        "widthX": 1.9413,
+        "heightY": 1.05,
+        "lengthZ": 0.8744,
+        "min": [
+          -0.9706330299377441,
+          0,
+          -0.43720942735671997
+        ],
+        "max": [
+          0.9707044959068298,
+          1.0499999523162842,
+          0.43720942735671997
+        ]
+      },
+      "tacticalScaleDefault": 3.5,
+      "trueMetricScale": 1,
+      "tintTargets": [],
+      "sourceOrigin": "trellis-local:microsoft/TRELLIS-image-large (trls_66ac41c90909)",
+      "licenseId": "TRELLIS-MIT-LOCAL",
+      "fidelity": "visual_only",
+      "computationalUse": false
+    },
+    "traffic_cone": {
+      "role": "traffic_cone",
+      "displayName": "Reflective Municipal Traffic Cone",
+      "file": "traffic_cone.glb",
+      "sha256": "576cda1ffc7eb99ff40669498012fbcef47f226867c9dcfd33072413d68cc236",
+      "bytes": 298316,
+      "triangles": 9088,
+      "vertices": 5655,
+      "textureCount": 1,
+      "decodedTexturePixels": 1048576,
+      "profile": "sim-prop-lod0",
+      "pivot": "ground",
+      "boundsM": {
+        "widthX": 0.5408,
+        "heightY": 0.75,
+        "lengthZ": 0.5407,
+        "min": [
+          -0.2703821659088135,
+          0,
+          -0.2703397870063782
+        ],
+        "max": [
+          0.2703821659088135,
+          0.75,
+          0.2703397870063782
+        ]
+      },
+      "tacticalScaleDefault": 5,
+      "trueMetricScale": 1,
+      "tintTargets": [],
+      "sourceOrigin": "trellis-local:microsoft/TRELLIS-image-large (trls_0ae1d16f1715)",
+      "licenseId": "TRELLIS-MIT-LOCAL",
+      "fidelity": "visual_only",
+      "computationalUse": false
+    },
+    "debris_marker": {
+      "role": "debris_marker",
+      "displayName": "Road Debris Obstruction Cluster",
+      "file": "debris_marker.glb",
+      "sha256": "26c17f1ed7d725590fe4d1fd1871e4db78b3423a1287e6216c0d35d82200f5d1",
+      "bytes": 648272,
+      "triangles": 13800,
+      "vertices": 13616,
+      "textureCount": 1,
+      "decodedTexturePixels": 1048576,
+      "profile": "sim-prop-lod0",
+      "pivot": "ground",
+      "boundsM": {
+        "widthX": 1.1978,
+        "heightY": 0.849,
+        "lengthZ": 1.1012,
+        "min": [
+          -0.5984206795692444,
+          0,
+          -0.5505874752998352
+        ],
+        "max": [
+          0.5993854403495789,
+          0.8489811420440674,
+          0.5505874752998352
+        ]
+      },
+      "tacticalScaleDefault": 3,
+      "trueMetricScale": 1,
+      "tintTargets": [],
+      "sourceOrigin": "trellis-local:microsoft/TRELLIS-image-large (trls_63f622ff9151)",
+      "licenseId": "TRELLIS-MIT-LOCAL",
+      "fidelity": "visual_only",
+      "computationalUse": false
+    }
+  }
+}

@@ -266,3 +266,53 @@ export function subscribeSimPlatformRun<T extends { status: string }>(
     }
   }
 }
+
+export interface SimAssetCatalogEntry {
+  role: string
+  displayName: string
+  file: string
+  sha256: string
+  bytes: number
+  triangles: number
+  vertices: number
+  textureCount: number
+  profile: string
+  pivot: string
+  boundsM: { widthX: number; heightY: number; lengthZ: number }
+  tacticalScaleDefault?: number
+  tintTargets?: string[]
+  sourceOrigin: string
+  licenseId: string
+  fidelity: 'visual_only'
+}
+
+export interface SimAssetCatalogDocument {
+  schema: string
+  generatedAt: string
+  recipeVersion: string
+  assets: Record<string, SimAssetCatalogEntry>
+}
+
+export async function fetchSimAssetCatalog(): Promise<SimAssetCatalogDocument> {
+  return simPlatformJson<SimAssetCatalogDocument>('sim', '/assets/catalog', { method: 'GET' }, '3D simulation asset catalog')
+}
+
+export async function fetchSimAssetGlb(role: string): Promise<Blob> {
+  const useGateway = await isSimGatewayActive()
+  const safeRole = encodeURIComponent(role)
+  const url = useGateway
+    ? `/api/v1/sim-platform/sim/assets/${safeRole}.glb`
+    : `${LEGACY_PROXY_PREFIX.sim}/api/assets/${safeRole}.glb`
+
+  const headers: Record<string, string> = {}
+  if (useGateway) {
+    const token = getEmadApiToken()
+    if (token) headers.Authorization = `Bearer ${token}`
+  }
+
+  const res = await fetch(url, { headers, cache: 'no-store' })
+  if (!res.ok) {
+    throw new Error(`Simulation GLB ${role} returned HTTP ${res.status}`)
+  }
+  return res.blob()
+}

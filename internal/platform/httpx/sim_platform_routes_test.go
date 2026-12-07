@@ -11,6 +11,14 @@ func TestSimPlatformWorldContextRoutePermissions(t *testing.T) {
 		parts  []string
 		want   string
 	}{
+		{http.MethodGet, []string{"sim-platform", "assets", "catalog"}, "operational.read"},
+		{http.MethodGet, []string{"sim-platform", "assets", "radar.glb"}, "operational.read"},
+		{http.MethodPost, []string{"sim-platform", "assets", "catalog"}, ""},
+		{http.MethodGet, []string{"sim-platform", "sim", "assets", "catalog"}, "operational.read"},
+		{http.MethodGet, []string{"sim-platform", "sim", "assets", "cruise_missile.glb"}, "operational.read"},
+		{http.MethodGet, []string{"sim-platform", "salvo", "assets", "tier1_sam.glb"}, "operational.read"},
+		{http.MethodGet, []string{"sim-platform", "coverage", "assets", "radar.glb"}, "operational.read"},
+		{http.MethodPost, []string{"sim-platform", "sim", "assets", "radar.glb"}, ""},
 		{http.MethodPost, []string{"sim-platform", "world-context", "preview"}, "operational.read"},
 		{http.MethodGet, []string{"sim-platform", "world-context", "snapshots"}, "operational.read"},
 		{http.MethodPost, []string{"sim-platform", "world-context", "snapshots"}, "operational.read"},

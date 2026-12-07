@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { SimAssetRegistry } from '../shared/sim-asset-loader.js';
 
 const API_BASE = (() => {
   const p = window.location.pathname;
@@ -23,6 +24,8 @@ async function loadGlbAuth(url) {
   loader.setRequestHeader(apiHeaders());
   return loader.loadAsync(url);
 }
+
+const salvoAssets = new SimAssetRegistry({ apiBase: API_BASE, getHeaders: apiHeaders });
 
 function enuToThree(p) {
   return new THREE.Vector3(p[0], p[2], -p[1]);
@@ -100,7 +103,11 @@ function interpSampleList(samples, t) {
     a[3] + f * (b[3] - a[3]),
     -(a[2] + f * (b[2] - a[2]))
   );
-  const nxt = new THREE.Vector3(b[1], b[3], -b[2]);
+  const nxt = new THREE.Vector3(
+    p.x + (b[1] - a[1]),
+    p.y + (b[3] - a[3]),
+    p.z - (b[2] - a[2])
+  );
   return { pos: p, next: nxt };
 }
 
@@ -200,6 +207,7 @@ async function main() {
     truth: new THREE.Group(),
     obs: new THREE.Group(),
     debris: new THREE.Group(),
+    roadBarriers: new THREE.Group(),
   };
   Object.values(groups).forEach((g) => scene.add(g));
   let lastHazardSig = '';
@@ -381,6 +389,47 @@ async function main() {
     return new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: colorHex, transparent: true, opacity: 0.6 }));
   }
 
+  function buildCivilActor(ct) {
+    const grp = new THREE.Group();
+    const isAir = ct.kind !== 'commercial_vessel';
+    const procHull = new THREE.Group();
+    const body = new THREE.Mesh(
+      isAir ? new THREE.ConeGeometry(28, 100, 6) : new THREE.BoxGeometry(32, 18, 86),
+      new THREE.MeshStandardMaterial({
+        color: isAir ? 0xe0f2fe : 0x5eead4,
+        emissive: isAir ? 0x0284c7 : 0x0f766e,
+        emissiveIntensity: 0.5,
+      })
+    );
+    if (isAir) body.rotation.x = Math.PI / 2;
+    procHull.add(body);
+    if (isAir) {
+      const wing = new THREE.Mesh(new THREE.BoxGeometry(120, 4, 24), new THREE.MeshStandardMaterial({ color: 0xbae6fd }));
+      procHull.add(wing);
+    }
+    const civilMesh = salvoAssets.instantiate(isAir ? 'civilian_airliner' : 'commercial_vessel', {
+      fallbackNode: procHull,
+      accentColor: isAir ? 0x38bdf8 : 0x5eead4,
+    });
+    grp.add(civilMesh);
+    const sRad = ct.safety_radius_m || ct.safetyRadiusM || (isAir ? 1500 : 400);
+    const sHalfH = ct.safety_half_height_m || ct.safetyHalfHeightM || (isAir ? 450 : 120);
+    const cyl = new THREE.Mesh(
+      new THREE.CylinderGeometry(sRad, sRad, sHalfH * 2, 32, 1, true),
+      new THREE.MeshBasicMaterial({ color: isAir ? 0x38bdf8 : 0x14b8a6, transparent: true, opacity: 0.08, side: THREE.DoubleSide, depthWrite: false })
+    );
+    grp.add(cyl);
+    const gapHalo = new THREE.Mesh(
+      new THREE.RingGeometry(0.84, 1.0, 40),
+      new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.65, side: THREE.DoubleSide, depthWrite: false })
+    );
+    gapHalo.rotation.x = -Math.PI / 2;
+    gapHalo.visible = false;
+    grp.add(gapHalo);
+    groups.civil.add(grp);
+    return { track: ct, group: grp, gapHalo, hasPos: false };
+  }
+
   function buildPolicyScene(polName) {
     activePolicy = polName;
     const run = replay.runs[polName];
@@ -393,6 +442,7 @@ async function main() {
     disposeGroup(groups.truth);
     disposeGroup(groups.obs);
     disposeGroup(groups.debris);
+    disposeGroup(groups.roadBarriers);
     threatActors = [];
     intActors = [];
     burstActors = [];
@@ -415,7 +465,9 @@ async function main() {
     for (const s of replay.sensors || []) {
       const p = enuToThree(s.enu);
       const col = s.type === 'eo_ir' ? 0xfbbf24 : s.type === 'acoustic' ? 0xc084fc : 0x38bdf8;
-      const m = new THREE.Mesh(new THREE.OctahedronGeometry(22, 0), new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.4 }));
+      const role = s.type === 'eo_ir' ? 'eo_ir' : s.type === 'acoustic' ? 'acoustic' : 'radar';
+      const fallback = new THREE.Mesh(new THREE.OctahedronGeometry(22, 0), new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.4 }));
+      const m = salvoAssets.instantiate(role, { fallbackNode: fallback, accentColor: col });
       m.position.copy(p);
       groups.sites.add(m);
     }
@@ -426,47 +478,15 @@ async function main() {
       if (!b.enu) continue;
       const p = enuToThree(b.enu);
       const col = TIER_COLORS[b.tier] || 0x38bdf8;
-      const base = new THREE.Mesh(new THREE.BoxGeometry(40, 26, 40), new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.35 }));
-      base.position.set(p.x, p.y + 13, p.z);
+      const tierRole = b.tier === 'tier1_sam' || b.tier === 'tier2_shorad' || b.tier === 'tier3_point_defense' ? b.tier : 'tier1_sam';
+      const fallbackBase = new THREE.Mesh(new THREE.BoxGeometry(40, 26, 40), new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.35 }));
+      fallbackBase.position.y = 13;
+      const base = salvoAssets.instantiate(tierRole, { fallbackNode: fallbackBase, accentColor: col });
+      base.position.copy(p);
       groups.sites.add(base);
       const ring = makeCircle(Math.min(b.maxRangeM || 12000, 18000), col, 8);
       ring.position.copy(p);
       groups.rings.add(ring);
-    }
-
-    function buildCivilActor(ct) {
-      const grp = new THREE.Group();
-      const isAir = ct.kind !== 'commercial_vessel';
-      const body = new THREE.Mesh(
-        isAir ? new THREE.ConeGeometry(28, 100, 6) : new THREE.BoxGeometry(32, 18, 86),
-        new THREE.MeshStandardMaterial({
-          color: isAir ? 0xe0f2fe : 0x5eead4,
-          emissive: isAir ? 0x0284c7 : 0x0f766e,
-          emissiveIntensity: 0.5,
-        })
-      );
-      if (isAir) body.rotation.x = Math.PI / 2;
-      grp.add(body);
-      if (isAir) {
-        const wing = new THREE.Mesh(new THREE.BoxGeometry(120, 4, 24), new THREE.MeshStandardMaterial({ color: 0xbae6fd }));
-        grp.add(wing);
-      }
-      const sRad = ct.safety_radius_m || ct.safetyRadiusM || (isAir ? 1500 : 400);
-      const sHalfH = ct.safety_half_height_m || ct.safetyHalfHeightM || (isAir ? 450 : 120);
-      const cyl = new THREE.Mesh(
-        new THREE.CylinderGeometry(sRad, sRad, sHalfH * 2, 32, 1, true),
-        new THREE.MeshBasicMaterial({ color: isAir ? 0x38bdf8 : 0x14b8a6, transparent: true, opacity: 0.08, side: THREE.DoubleSide, depthWrite: false })
-      );
-      grp.add(cyl);
-      const gapHalo = new THREE.Mesh(
-        new THREE.RingGeometry(0.84, 1.0, 40),
-        new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.65, side: THREE.DoubleSide, depthWrite: false })
-      );
-      gapHalo.rotation.x = -Math.PI / 2;
-      gapHalo.visible = false;
-      grp.add(gapHalo);
-      groups.civil.add(grp);
-      return { track: ct, group: grp, gapHalo };
     }
 
     // Civilian Airliners, Coastal Vessels & Reception-Gap Halos
@@ -495,8 +515,10 @@ async function main() {
         : th.kind === 'decoy'
           ? new THREE.OctahedronGeometry(26, 0)
           : new THREE.ConeGeometry(22, 72, 6);
-      const mesh = new THREE.Mesh(geom, new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.5 }));
-      if (th.kind !== 'decoy') mesh.rotation.x = Math.PI / 2;
+      const fallbackThreat = new THREE.Mesh(geom, new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.5 }));
+      if (th.kind !== 'decoy') fallbackThreat.rotation.x = Math.PI / 2;
+      const threatRole = ['ballistic_missile', 'cruise_missile', 'one_way_uav', 'decoy'].includes(th.kind) ? th.kind : 'one_way_uav';
+      const mesh = salvoAssets.instantiate(threatRole, { fallbackNode: fallbackThreat, accentColor: col });
       mesh.visible = false;
       groups.truth.add(mesh);
       threatActors.push({ th, mesh });
@@ -513,7 +535,9 @@ async function main() {
       );
       line.geometry.setDrawRange(0, 0);
       groups.obs.add(line);
-      const mesh = new THREE.Mesh(new THREE.ConeGeometry(16, 56, 6), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+      const fallbackInt = new THREE.Mesh(new THREE.ConeGeometry(16, 56, 6), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+      fallbackInt.rotation.x = Math.PI / 2;
+      const mesh = salvoAssets.instantiate('interceptor', { fallbackNode: fallbackInt, accentColor: col });
       mesh.visible = false;
       groups.obs.add(mesh);
       intActors.push({ flt, mesh, line });
@@ -547,6 +571,22 @@ async function main() {
       m.visible = false;
       groups.debris.add(m);
       debrisActors.push({ tS: imp.tS, mesh: m });
+    }
+
+    // Instanced municipal road closure barriers at road impact sites
+    const roadImpactSites = (tr?.shrapnelImpacts || [])
+      .filter((imp) => imp.category === 'road' && Array.isArray(imp.enu))
+      .map((imp) => ({ enu: imp.enu }));
+    if (roadImpactSites.length > 0) {
+      const visKm = Number(replay.scenario?.visibilityKm ?? 10);
+      const variant = visKm < 5 ? 'municipal_barrier_dusty' : 'municipal_barrier_clean';
+      groups.roadBarriers.add(salvoAssets.buildInstancedRoadBarriers(roadImpactSites, { variant, enuToThree }));
+    }
+    const hazDebrisSites = (tr?.shrapnelImpacts || [])
+      .filter((imp) => imp.hazardous && Array.isArray(imp.enu))
+      .map((imp) => ({ enu: imp.enu }));
+    if (hazDebrisSites.length > 0) {
+      groups.roadBarriers.add(salvoAssets.buildInstancedDebrisClusters(hazDebrisSites, { enuToThree }));
     }
 
     // Observation fused track pool (strictly EXERCISE_OBSERVATION!)
@@ -645,7 +685,11 @@ async function main() {
           s0.enu[1] + (s1.enu[1] - s0.enu[1]) * u,
           s0.enu[2] + (s1.enu[2] - s0.enu[2]) * u,
         ]);
-        nxt = enuToThree(s1.enu);
+        nxt = pos.clone().add(enuToThree([
+          s1.enu[0] - s0.enu[0],
+          s1.enu[1] - s0.enu[1],
+          s1.enu[2] - s0.enu[2],
+        ]));
       } else {
         const s = a.track.start_enu, v = a.track.vel_enu;
         pos = enuToThree([s[0] + v[0] * t, s[1] + v[1] * t, s[2] + v[2] * t]);
@@ -785,9 +829,12 @@ async function main() {
         new THREE.ConeGeometry(18, 60, 6),
         new THREE.MeshBasicMaterial({ color: 0x34d399 })
       );
-      cone.visible = false;
-      groups.obs.add(cone);
-      liveIntPool.push(cone);
+      cone.rotation.x = Math.PI / 2;
+      const inst = salvoAssets.instantiate('interceptor', { fallbackNode: cone, accentColor: 0x34d399 });
+      inst.visible = false;
+      inst.userData._fallbackCone = cone;
+      groups.obs.add(inst);
+      liveIntPool.push(inst);
     }
     while (obsDotPool.length < 28) {
       const wire = new THREE.Mesh(
@@ -913,11 +960,28 @@ async function main() {
     liveIntPool.forEach((m, i) => {
       const f = activeInts[i];
       if (f && f.enu) {
+        const nextPos = enuToThree(f.enu);
+        const key = f.id || f.flightId || `${f.batteryId || ''}:${i}`;
+        const prev = m.userData._intKey === key ? m.userData._lastPos : null;
         m.visible = true;
-        m.position.copy(enuToThree(f.enu));
-        m.material.color.setHex(TIER_COLORS[f.batteryTier] || 0x34d399);
+        m.position.copy(nextPos);
+        if (Array.isArray(f.velEnu)) {
+          const vel = enuToThree(f.velEnu);
+          if (vel.lengthSq() > 1e-4) m.lookAt(nextPos.clone().add(vel));
+        } else if (prev && prev.distanceToSquared(nextPos) > 1e-4) {
+          m.lookAt(nextPos.clone().add(nextPos.clone().sub(prev)));
+        }
+        m.userData._intKey = key;
+        m.userData._lastPos = nextPos.clone();
+        const tierCol = TIER_COLORS[f.batteryTier] || 0x34d399;
+        salvoAssets.setAccentColor(m, tierCol);
+        if (m.userData._fallbackCone?.material?.color) {
+          m.userData._fallbackCone.material.color.setHex(tierCol);
+        }
       } else {
         m.visible = false;
+        m.userData._intKey = null;
+        m.userData._lastPos = null;
       }
     });
 
@@ -927,43 +991,21 @@ async function main() {
     for (const liveC of liveCivList) {
       let actor = existingById.get(liveC.id);
       if (!actor && liveC.enu) {
-        const grp = new THREE.Group();
-        const isAir = liveC.kind !== 'commercial_vessel';
-        const body = new THREE.Mesh(
-          isAir ? new THREE.ConeGeometry(28, 100, 6) : new THREE.BoxGeometry(32, 18, 86),
-          new THREE.MeshStandardMaterial({
-            color: isAir ? 0xe0f2fe : 0x5eead4,
-            emissive: isAir ? 0x0284c7 : 0x0f766e,
-            emissiveIntensity: 0.5,
-          })
-        );
-        if (isAir) body.rotation.x = Math.PI / 2;
-        grp.add(body);
-        if (isAir) grp.add(new THREE.Mesh(new THREE.BoxGeometry(120, 4, 24), new THREE.MeshStandardMaterial({ color: 0xbae6fd })));
-        const sRad = liveC.safetyRadiusM || (isAir ? 1500 : 400);
-        const sHalfH = liveC.safetyHalfHeightM || (isAir ? 450 : 120);
-        grp.add(new THREE.Mesh(
-          new THREE.CylinderGeometry(sRad, sRad, sHalfH * 2, 32, 1, true),
-          new THREE.MeshBasicMaterial({ color: isAir ? 0x38bdf8 : 0x14b8a6, transparent: true, opacity: 0.08, side: THREE.DoubleSide, depthWrite: false })
-        ));
-        const gapHalo = new THREE.Mesh(
-          new THREE.RingGeometry(0.84, 1.0, 40),
-          new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.65, side: THREE.DoubleSide, depthWrite: false })
-        );
-        gapHalo.rotation.x = -Math.PI / 2;
-        gapHalo.visible = false;
-        grp.add(gapHalo);
-        groups.civil.add(grp);
-        actor = { track: liveC, group: grp, gapHalo };
+        actor = buildCivilActor(liveC);
         civilActors.push(actor);
         existingById.set(liveC.id, actor);
       }
       if (actor && liveC.enu) {
         const nextPos = enuToThree(liveC.enu);
-        if (actor.group.position.distanceToSquared(nextPos) > 1e-3) {
-          actor.group.lookAt(nextPos);
-        }
+        const prevPos = actor.hasPos ? actor.group.position.clone() : null;
         actor.group.position.copy(nextPos);
+        if (Array.isArray(liveC.velEnu)) {
+          const vel = enuToThree(liveC.velEnu);
+          if (vel.lengthSq() > 1e-4) actor.group.lookAt(nextPos.clone().add(vel));
+        } else if (prevPos && prevPos.distanceToSquared(nextPos) > 1e-3) {
+          actor.group.lookAt(nextPos.clone().add(nextPos.clone().sub(prevPos)));
+        }
+        actor.hasPos = true;
         if (actor.gapHalo) {
           const inGap = Boolean(liveC.inGap);
           actor.gapHalo.visible = inGap;
@@ -1360,11 +1402,15 @@ async function main() {
     };
   });
 
-  const togMap = { 'tog-truth': groups.truth, 'tog-obs': groups.obs, 'tog-civil': groups.civil, 'tog-hazards': groups.hazards, 'tog-debris': groups.debris, 'tog-rings': groups.rings, 'tog-buildings': groups.buildings, 'tog-imagery': groups.imagery };
+  const togMap = { 'tog-truth': groups.truth, 'tog-obs': groups.obs, 'tog-civil': groups.civil, 'tog-hazards': groups.hazards, 'tog-debris': groups.debris, 'tog-road-barriers': groups.roadBarriers, 'tog-rings': groups.rings, 'tog-buildings': groups.buildings, 'tog-imagery': groups.imagery };
   Object.entries(togMap).forEach(([id, g]) => {
     const el = document.getElementById(id);
     if (el) el.onchange = () => { g.visible = el.checked; };
   });
+  const togGlb = document.getElementById('tog-glb-assets');
+  if (togGlb) togGlb.onchange = () => salvoAssets.setUseGlb(togGlb.checked);
+  const togMetric = document.getElementById('tog-metric-scale');
+  if (togMetric) togMetric.onchange = () => salvoAssets.setScaleMode(togMetric.checked ? 'metric' : 'tactical');
 
   const playBtn = document.getElementById('btn-play');
   const togglePlay = () => {
@@ -1517,7 +1563,36 @@ async function main() {
   animate();
 
   try {
-    await loadBundle(await resolveEndpoint(stageEl), true);
+    const [ep] = await Promise.all([
+      resolveEndpoint(stageEl),
+      salvoAssets.preloadRoles([
+        'ballistic_missile',
+        'cruise_missile',
+        'one_way_uav',
+        'decoy',
+        'interceptor',
+        'tier1_sam',
+        'tier2_shorad',
+        'tier3_point_defense',
+        'radar',
+        'eo_ir',
+        'acoustic',
+        'civilian_airliner',
+        'commercial_vessel',
+        'municipal_barrier_clean',
+        'municipal_barrier_dusty',
+        'traffic_cone',
+        'debris_marker',
+      ]),
+    ]);
+    const glbBadge = document.getElementById('glb-asset-status');
+    if (glbBadge) {
+      const st = salvoAssets.getStats();
+      glbBadge.textContent = st.loadedRoles > 0
+        ? `(${st.loadedRoles} GLB · ${st.loadedTrellis} TRELLIS)`
+        : '(fallback)';
+    }
+    await loadBundle(ep, true);
   } catch (err) {
     stageEl.textContent = `Error: ${err.message}`;
     stageEl.style.color = '#f87171';

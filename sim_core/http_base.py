@@ -16,6 +16,7 @@ from urllib.parse import unquote, urlparse
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 THREE_ROOT = REPO_ROOT / "apps" / "operator-ui" / "node_modules" / "three"
+VIEWER_SHARED_ROOT = Path(__file__).resolve().parent / "viewer_shared"
 
 mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("application/javascript", ".mjs")
@@ -54,6 +55,25 @@ def serve_three_vendor(req_path: str) -> tuple[int, str, bytes] | None:
     rel = req_path[len("/vendor/three/") :]
     target = (THREE_ROOT / rel).resolve()
     if not str(target).startswith(str(THREE_ROOT.resolve())):
+        return int(HTTPStatus.FORBIDDEN), "text/plain; charset=utf-8", b"Forbidden"
+    return file_response(target, "application/javascript")
+
+
+def serve_shared_viewer_asset(req_path: str) -> tuple[int, str, bytes] | None:
+    prefix = None
+    if req_path.startswith("/viewer/shared/"):
+        prefix = "/viewer/shared/"
+    elif req_path.startswith("/shared/"):
+        prefix = "/shared/"
+    if prefix is None:
+        return None
+    rel = req_path[len(prefix) :]
+    if not rel or ".." in rel:
+        return int(HTTPStatus.FORBIDDEN), "text/plain; charset=utf-8", b"Forbidden"
+    target = (VIEWER_SHARED_ROOT / rel).resolve()
+    try:
+        target.relative_to(VIEWER_SHARED_ROOT.resolve())
+    except ValueError:
         return int(HTTPStatus.FORBIDDEN), "text/plain; charset=utf-8", b"Forbidden"
     return file_response(target, "application/javascript")
 

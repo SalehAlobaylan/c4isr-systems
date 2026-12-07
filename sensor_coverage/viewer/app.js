@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { SimAssetRegistry } from '../shared/sim-asset-loader.js';
 
 const API_BASE = (() => {
   const p = window.location.pathname;
@@ -23,6 +24,8 @@ async function loadGlbAuth(url) {
   loader.setRequestHeader(apiHeaders());
   return loader.loadAsync(url);
 }
+
+const covAssets = new SimAssetRegistry({ apiBase: API_BASE, getHeaders: apiHeaders });
 
 // Coordinate contract matching EMAD prepare_display_terrain.py:
 // ENU [east, north, up] -> Three.js [east, up, -north]
@@ -204,9 +207,17 @@ function createSensorModel(sensor, isGhost = false, isPreview = false) {
     new THREE.MeshBasicMaterial({ visible: false })
   );
   hitMesh.position.y = 10 + mastH;
-  g.add(hitMesh);
 
-  return { group: g, rotor, hitMesh, topY: 10 + mastH + 42 };
+  const role = sensor.type === 'eo_ir' ? 'eo_ir' : sensor.type === 'acoustic' ? 'acoustic' : 'radar';
+  const wrapped = covAssets.instantiate(role, {
+    fallbackNode: g,
+    accentColor: palette.hex,
+    ghost: isGhost,
+    preview: isPreview,
+  });
+  wrapped.add(hitMesh);
+
+  return { group: wrapped, rotor, hitMesh, topY: 10 + mastH + 42 };
 }
 
 function createRangeSectorRing(sensor, groundY, isGhost = false, isPreview = false) {
@@ -1251,15 +1262,30 @@ async function main() {
         routePickables.push(beacon);
       }
 
-      const probeMesh = new THREE.Mesh(
+      const fallbackCone = new THREE.Mesh(
         new THREE.ConeGeometry(16, 42, 8),
         new THREE.MeshStandardMaterial({ color: 0xf87171, emissive: 0x7f1d1d, roughness: 0.35 })
       );
-      probeMesh.visible = false;
+      fallbackCone.rotation.x = Math.PI / 2;
+      const statusRingMat = new THREE.MeshBasicMaterial({
+        color: 0xf87171,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.85,
+      });
+      const statusRing = new THREE.Mesh(new THREE.RingGeometry(28, 38, 24), statusRingMat);
+      statusRing.rotation.x = -Math.PI / 2;
+      const probeGroup = covAssets.instantiate('one_way_uav', {
+        fallbackNode: fallbackCone,
+        accentColor: 0x34d399,
+        tacticalScaleOverride: 22,
+      });
+      probeGroup.add(statusRing);
+      probeGroup.visible = false;
       const losGroup = new THREE.Group();
-      layerGroups.probes.add(probeMesh);
+      layerGroups.probes.add(probeGroup);
       layerGroups.probes.add(losGroup);
-      probeMarkers.push({ route, ev, mesh: probeMesh, losGroup });
+      probeMarkers.push({ route, ev, mesh: probeGroup, statusRingMat, fallbackCone, losGroup });
 
       const barSegs = ev.detected.map((d) => `<span style="flex:1;background:${d ? '#34d399' : '#f87171'};"></span>`).join('');
       const warnClass = ev.first < 0 ? 'bad' : ev.warningTimeS >= 25 ? 'good' : 'warn';
@@ -1287,7 +1313,7 @@ async function main() {
   function updateProbePositions() {
     const show = probePlaying || probeT > 0.001;
     let totalDet = 0;
-    probeMarkers.forEach(({ route, ev, mesh, losGroup }) => {
+    probeMarkers.forEach(({ route, ev, mesh, statusRingMat, fallbackCone, losGroup }) => {
       disposeGroup(losGroup);
       if (!show || route.samples.length < 2) {
         mesh.visible = false;
@@ -1301,14 +1327,19 @@ async function main() {
       const p1 = enuToThree(route.samples[i0 + 1]);
       const pos = p0.clone().lerp(p1, frac);
       mesh.position.copy(pos);
-      const dir = p1.clone().sub(p0).normalize();
-      mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+      if (p1.distanceToSquared(p0) > 1e-6) {
+        mesh.lookAt(toWorldPos(pos.clone().add(p1.clone().sub(p0))));
+      }
 
       const seenBy = ev.seenByPerSample[Math.round(fIdx)] || [];
       const isDet = seenBy.length > 0;
       if (isDet) totalDet++;
-      mesh.material.color.setHex(isDet ? 0x34d399 : 0xf87171);
-      mesh.material.emissive.setHex(isDet ? 0x065f46 : 0x7f1d1d);
+      if (statusRingMat) statusRingMat.color.setHex(isDet ? 0x34d399 : 0xf87171);
+      covAssets.setAccentColor(mesh, isDet ? 0x34d399 : 0xf87171);
+      if (fallbackCone?.material) {
+        fallbackCone.material.color.setHex(isDet ? 0x34d399 : 0xf87171);
+        fallbackCone.material.emissive.setHex(isDet ? 0x065f46 : 0x7f1d1d);
+      }
 
       seenBy.forEach((s) => {
         const sp = enuToThree(s.enu);
@@ -2253,6 +2284,10 @@ async function main() {
     const el = document.getElementById(id);
     if (el) el.onchange = () => { grp.visible = el.checked; };
   });
+  const togGlb = document.getElementById('tog-glb-assets');
+  if (togGlb) togGlb.onchange = () => covAssets.setUseGlb(togGlb.checked);
+  const togMetric = document.getElementById('tog-metric-scale');
+  if (togMetric) togMetric.onchange = () => covAssets.setScaleMode(togMetric.checked ? 'metric' : 'tactical');
 
   document.getElementById('zscale-slider').oninput = (e) => applyZScale(parseFloat(e.target.value));
   document.querySelectorAll('#dock button[data-cam]').forEach((btn) => {
@@ -2445,7 +2480,17 @@ async function main() {
   animate();
 
   try {
-    const ep = await resolveEndpoints(stageEl);
+    const [ep] = await Promise.all([
+      resolveEndpoints(stageEl),
+      covAssets.preloadRoles(['radar', 'eo_ir', 'acoustic', 'one_way_uav']),
+    ]);
+    const glbBadge = document.getElementById('glb-asset-status');
+    if (glbBadge) {
+      const st = covAssets.getStats();
+      glbBadge.textContent = st.loadedRoles > 0
+        ? `(${st.loadedRoles} GLB · ${st.loadedTrellis} TRELLIS)`
+        : '(fallback)';
+    }
     await loadReplayBundle(ep, { resetCamera: true });
   } catch (err) {
     stageEl.textContent = `Error: ${err.message}`;

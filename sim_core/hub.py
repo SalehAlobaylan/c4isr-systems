@@ -29,9 +29,11 @@ from .http_base import (
     REPO_ROOT,
     file_response,
     json_response,
+    serve_shared_viewer_asset,
     serve_three_vendor,
     verify_worker_secret,
 )
+from .sim_assets import SimAssetCatalogStore, serve_sim_assets_route
 
 SIM_HUB_VERSION = "emad-sim-hub-0.4.0"
 
@@ -60,6 +62,7 @@ class UnifiedSimHub:
         self.worker_secret = worker_secret
         self.cache = SharedBiomeCache(self.repo_root, max_loaded_biomes=max_loaded_biomes)
         self.networks = SensorNetworkStore(self.runs_base / "shared-layouts")
+        self.asset_catalog = SimAssetCatalogStore(self.repo_root)
         self.heavy_pool = ThreadPoolExecutor(max_workers=max(1, int(heavy_workers)), thread_name_prefix="emad-sim-heavy")
         self._lock = threading.Lock()
         self._env_summary_cache: list[dict[str, Any]] | None = None
@@ -232,6 +235,9 @@ class HubRouter:
             res = serve_three_vendor(req_path)
             if res is not None:
                 return res
+        shared_res = serve_shared_viewer_asset(req_path)
+        if shared_res is not None:
+            return shared_res
 
         # 3D Workbench viewers hosted cleanly under /viewer/{sim,coverage,salvo}/
         for engine_name, viewer_dir in (
@@ -266,6 +272,9 @@ class HubRouter:
             return json_response({"error": "worker authentication required"}, HTTPStatus.UNAUTHORIZED)
 
         # Hub-level endpoints
+        assets_res = serve_sim_assets_route(self.hub.asset_catalog, req_path, method=method)
+        if assets_res is not None:
+            return assets_res
         if method == "GET" and req_path == "/api/cache/stats":
             return json_response(self.hub.cache.stats())
         if method == "GET" and req_path == "/api/biomes":

@@ -15,8 +15,10 @@ from sim_core.http_base import (
     THREE_ROOT,
     file_response,
     json_response,
+    serve_shared_viewer_asset,
     serve_three_vendor,
 )
+from sim_core.sim_assets import SimAssetCatalogStore, serve_sim_assets_route
 from sim_core.truth_filter import filter_salvo_replay
 
 from ..service import SalvoService
@@ -32,6 +34,7 @@ class SalvoRouter:
 
     def __init__(self, service: SalvoService) -> None:
         self.service = service
+        self.asset_catalog = SimAssetCatalogStore(REPO_ROOT)
 
     def resolve(self, raw_path: str, method: str = "GET", body: bytes = b"") -> tuple[int, str, bytes]:
         req_path = unquote(urlparse(raw_path).path)
@@ -46,6 +49,12 @@ class SalvoRouter:
             res = serve_three_vendor(req_path)
             if res is not None:
                 return res
+        shared_res = serve_shared_viewer_asset(req_path)
+        if shared_res is not None:
+            return shared_res
+        assets_res = serve_sim_assets_route(self.asset_catalog, req_path, method=method)
+        if assets_res is not None:
+            return assets_res
 
         if method == "GET" and req_path == "/api/health":
             return json_response(self.service.health())

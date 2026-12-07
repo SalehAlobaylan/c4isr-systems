@@ -3,11 +3,21 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react
 import { WorkbenchLink as Link, useWorkbenchRoute } from '@/features/workspace/WorkbenchContext'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { createAPI } from '@/lib/api'
+import { RuntimeSimAssetCatalog } from '@/features/simulation/RuntimeSimAssetCatalog'
 const ModelThumbnail=lazy(()=>import('@/features/simulation/ModelThumbnail').then(m=>({default:m.ModelThumbnail})))
 import { useWorkspace } from '@/lib/workspaceContext'
 const field = 'block min-h-10 w-full min-w-0 rounded border border-edge bg-panel px-3 py-2'
 const button = 'min-h-10 rounded border border-edge px-3 py-2 disabled:opacity-50'
 const sha256 = async (b: ArrayBuffer) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', b))].map((v) => v.toString(16).padStart(2, '0')).join('')
+type StagedBundleSummary = {
+  expectedSha256: string
+  profileId: string
+  triangles: number
+  bytes: number
+  decodedTexturePixels: number
+  removedExtensions: string[]
+  boundsM: string
+}
 export function SimulationAssetsPage() {
  const { session, prefix, signal,select } = useWorkspace(), cache = useQueryClient()
  const {search,navigate,host} = useWorkbenchRoute('/simulation-assets')
@@ -15,8 +25,10 @@ export function SimulationAssetsPage() {
  // This authoring API uses an explicit input resource and its own permission
  // check. A COP permission never grants access to hidden authoring assets.
  const root = [...prefix, 'simulation-authoring', 'EXERCISE_INPUT']
- const auth = useQuery({ queryKey: [...root, 'authorization'], queryFn: () => api.getCurrentOperator(), retry: false })
- const allowed = auth.data?.resource.partition === 'EXERCISE_INPUT' && auth.data.permissions.includes('sim.scenarios.author')
+ const checkAuthorAccess = session.productProfile !== 'map'
+ const auth = useQuery({ queryKey: [...root, 'authorization'], queryFn: () => api.getCurrentOperator(), retry: false, enabled: checkAuthorAccess })
+ const canOperationalRead = session.permissions.includes('operational.read')
+ const allowed = checkAuthorAccess && auth.data?.resource.partition === 'EXERCISE_INPUT' && auth.data.permissions.includes('sim.scenarios.author')
  useEffect(()=>{if(allowed&&session.resource.partition!=='EXERCISE_INPUT')void select({workspaceId:session.resource.workspaceId,environmentId:session.resource.environmentId,partition:'EXERCISE_INPUT'},true)},[allowed,session.resource,select])
  const uploads = useQuery({ queryKey: [...root, 'uploads'], queryFn: () => api.listSimulationUploads(), enabled: allowed, refetchInterval: 3000 })
  const models = useQuery({ queryKey: [...root, 'models'], queryFn: () => api.listSimulationModels(), enabled: allowed, refetchInterval: 3000 })
@@ -24,9 +36,10 @@ export function SimulationAssetsPage() {
  const environments = useQuery({ queryKey: [...root, 'environments'], queryFn: () => api.listSimulationEnvironments(), enabled: allowed })
  const selected = useQuery({ queryKey: [...root, 'model', search.model], queryFn: () => api.getSimulationModel(search.model!), enabled: allowed && !!search.model })
  const attempts = useQuery({ queryKey: [...root, 'attempts', search.upload, uploads.dataUpdatedAt], queryFn: () => api.listSimulationImportAttempts(search.upload!), enabled: allowed && !!search.upload })
- const [admitOpen, setAdmitOpen] = useState(false),[view,setView]=useState<'models'|'definitions'|'imports'>('models')
+ const [admitOpen, setAdmitOpen] = useState(false),[view,setView]=useState<'models'|'catalog'|'definitions'|'imports'>('models')
  const [modelSearch,setModelSearch]=useState('')
  const [error, setError] = useState(''), [busy, setBusy] = useState(false), [file, setFile] = useState<File | null>(null)
+ const [stagedBundle, setStagedBundle] = useState<StagedBundleSummary | null>(null)
  const [name, setName] = useState(''), [kind, setKind] = useState<'MODEL' | 'SOURCE' | 'ENGINE_VARIANT'>('MODEL'), [sourceFile, setSourceFile] = useState('')
  const [source, setSource] = useState(''), [provenance, setProvenance] = useState(''), [licenseID, setLicenseID] = useState(''), [terms, setTerms] = useState(''), [attribution, setAttribution] = useState(''), [basis, setBasis] = useState(''), [rights, setRights] = useState(false), [redistribute, setRedistribute] = useState(false)
  const [sourceVersion, setSourceVersion] = useState('1')
@@ -37,10 +50,58 @@ export function SimulationAssetsPage() {
  const loadModel=useCallback((id:string)=>api.downloadSimulationAsset(id),[api])
  const act = async (fn: () => Promise<unknown>) => { setBusy(true); setError(''); try { await fn(); if (!signal.aborted) await cache.invalidateQueries({ queryKey: root }) } catch (e) { if (!signal.aborted) setError(e instanceof Error ? e.message : 'The asset operation could not finish.') } finally { if (!signal.aborted) setBusy(false) } }
  const download = (fn: () => Promise<Blob>, filename: string) => act(async () => { const blob = await fn(); if (signal.aborted) return; const url = URL.createObjectURL(blob), a = document.createElement('a'); a.href = url; a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000) })
+ const loadStagedBundle = async (bundleFile: File | null) => {
+  if (!bundleFile) { setStagedBundle(null); return }
+  try {
+   const parsed = JSON.parse(await bundleFile.text()) as {
+    schema?: string
+    normalization?: { profileId?: string; outputSha256?: string; outputBytes?: number; removedExtensions?: string[] }
+    validation?: { triangles?: number; decodedTexturePixels?: number; bounds?: { min?: number[]; max?: number[] } }
+    uploadInputTemplate?: {
+     name?: string; sourceVersion?: string; sourceReference?: string; provenance?: string
+     license?: { licenseId?: string; termsUrl?: string; attribution?: string; legalBasis?: string; allowRedistribution?: boolean }
+    }
+   }
+   if (parsed.schema !== 'emad.asset-authoring-bundle.v1' || !parsed.uploadInputTemplate) {
+    throw new Error('Select a valid emad.asset-authoring-bundle.v1 bundle.json generated by @emad/asset-pipeline.')
+   }
+   const tpl = parsed.uploadInputTemplate
+   const lic = tpl.license
+   setKind('MODEL')
+   if (tpl.name) setName(tpl.name)
+   if (tpl.sourceVersion) setSourceVersion(tpl.sourceVersion)
+   if (tpl.sourceReference) setSource(tpl.sourceReference)
+   if (tpl.provenance) setProvenance(tpl.provenance)
+   if (lic?.licenseId) setLicenseID(lic.licenseId)
+   if (lic?.termsUrl) setTerms(lic.termsUrl)
+   if (lic?.attribution) setAttribution(lic.attribution)
+   if (lic?.legalBasis) setBasis(lic.legalBasis)
+   setRedistribute(Boolean(lic?.allowRedistribution))
+   setRights(false) // Human author must explicitly confirm rights after reviewing bundle metadata
+   const min = parsed.validation?.bounds?.min ?? [0, 0, 0]
+   const max = parsed.validation?.bounds?.max ?? [0, 0, 0]
+   setStagedBundle({
+    expectedSha256: parsed.normalization?.outputSha256 ?? '',
+    profileId: parsed.normalization?.profileId ?? 'unknown',
+    triangles: parsed.validation?.triangles ?? 0,
+    bytes: parsed.normalization?.outputBytes ?? 0,
+    decodedTexturePixels: parsed.validation?.decodedTexturePixels ?? 0,
+    removedExtensions: parsed.normalization?.removedExtensions ?? [],
+    boundsM: [0, 1, 2].map((i) => ((max[i] ?? 0) - (min[i] ?? 0)).toFixed(2)).join(' × ') + ' m',
+   })
+   setError('')
+  } catch (e) {
+   setStagedBundle(null)
+   setError(e instanceof Error ? e.message : 'Could not parse staged bundle.json.')
+  }
+ }
  const upload = () => act(async () => {
   if (!file || file.size < 1 || file.size > 16 * 1024 * 1024 || !rights) throw new Error('Choose a file of at most 16 MiB and confirm the reviewed storage/simulation rights.')
   if (kind === 'MODEL' && !/\.(glb|gltf)$/i.test(file.name)) throw new Error('Choose a self-contained .glb or .gltf model.')
   const bytes = await file.arrayBuffer(), sha = await sha256(bytes)
+  if (kind === 'MODEL' && stagedBundle?.expectedSha256 && sha !== stagedBundle.expectedSha256) {
+   throw new Error(`Selected model SHA-256 (${sha.slice(0, 12)}…) does not match staged bundle.json (${stagedBundle.expectedSha256.slice(0, 12)}…). Select the matching normalized model.glb.`)
+  }
   const license = kind === 'ENGINE_VARIANT' && model ? model.upload.license : { id: licenseID, licenseId: licenseID, termsUrl: terms, attribution, legalBasis: basis, allowStorage: true, allowSimulation: true, allowRedistribution: redistribute, archivePermission: 'perpetual' }
   const body = { requestKey: '', sourceVersion, name, kind, sha256: sha, bytes: file.size, mediaType: kind === 'MODEL' ? file.name.toLowerCase().endsWith('.glb') ? 'model/gltf-binary' as const : 'model/gltf+json' as const : 'application/octet-stream' as const, sourceReference: source, provenance, license, sourceFileId: kind === 'MODEL' ? sourceFile || undefined : undefined, parentVersionId: kind === 'ENGINE_VARIANT' ? model?.id : undefined, engine: kind === 'ENGINE_VARIANT' ? engine : undefined, engineBuild: kind === 'ENGINE_VARIANT' ? engineBuild : undefined }
   body.requestKey = await sha256(new TextEncoder().encode(JSON.stringify(body)).buffer)
@@ -48,15 +109,34 @@ export function SimulationAssetsPage() {
   if (reserved.state === 'PENDING' || reserved.state === 'STAGED' || reserved.state === 'STORED') await api.uploadSimulationAsset(reserved.id, bytes)
   if (!signal.aborted) await navigate({ search: (old) => ({ ...old, upload: reserved.id }) })
  })
- if (auth.isLoading) return <p className="p-4" role="status">Checking explicit simulation authoring access…</p>
- if (auth.isError || !allowed) return <div className="space-y-3 p-4"><h1 className="text-xl font-semibold">Asset library</h1><p role="alert">This view requires an explicit EXERCISE_INPUT author grant for the selected workspace and environment. Exercise COP access alone does not grant authoring access.</p><Link className="underline" to="/scenarios">Exercise scenarios</Link></div>
+ if (checkAuthorAccess && auth.isLoading) return <p className="p-4" role="status">Checking explicit simulation authoring access…</p>
+ if (!checkAuthorAccess || auth.isError || !allowed) return (
+  <div className="ux-page assets-workspace space-y-6 p-4">
+   <div className="space-y-3">
+    <h1 className="text-xl font-semibold">Asset library</h1>
+    <p role="alert">This view requires an explicit EXERCISE_INPUT author grant for the selected workspace and environment. Exercise COP access alone does not grant authoring access.</p>
+    <div className="flex flex-wrap gap-4">
+     <Link className="underline" to="/scenarios">Exercise scenarios</Link>
+     <Link className="underline" to="/map">Operational map</Link>
+    </div>
+   </div>
+   {canOperationalRead && (
+    <section aria-label="Read-only runtime simulation 3D catalog" className="space-y-3 border-t border-edge pt-4">
+     <p className="ux-status">Read-only runtime catalog (operational.read · EXERCISE_INPUT authoring remains locked)</p>
+     <RuntimeSimAssetCatalog />
+    </section>
+   )}
+  </div>
+ )
  return <div className="ux-page assets-workspace space-y-4" aria-label="Simulation asset registry">
   {!host&&<header className="ux-page-heading"><div><p className="ux-kicker">Simulation · Protected authoring</p><h1>Asset library</h1><p>Validated visual geometry, reusable actor templates and versioned georeferenced environments.</p></div><div className="ux-actions"><button className="ux-button" onClick={()=>{setView('imports');setAdmitOpen(true)}}>Import an asset</button><Link className="ux-button" to="/simulation-studio">Open Studio →</Link></div></header>}
-  <div className="ux-tabs" role="group" aria-label="Asset library sections">{[['models','Visual models'],['definitions','Templates & environments'],['imports','Imports & validation']].map(([id,label])=><button key={id} aria-pressed={view===id} onClick={()=>setView(id as typeof view)}>{label}</button>)}{host&&<button className="ml-auto" onClick={()=>{setView('imports');setAdmitOpen(true)}}>Import an asset</button>}</div>
+  <div className="ux-tabs" role="group" aria-label="Asset library sections">{[['models','Visual models'],['catalog','Runtime 3D catalog'],['definitions','Templates & environments'],['imports','Imports & validation']].map(([id,label])=><button key={id} aria-pressed={view===id} onClick={()=>setView(id as typeof view)}>{label}</button>)}{host&&<button className="ml-auto" onClick={()=>{setView('imports');setAdmitOpen(true)}}>Import an asset</button>}</div>
+  {view==='catalog'&&<RuntimeSimAssetCatalog />}
   {view==='models'&&<section aria-label="Visual model library" className="space-y-4"><div className="library-toolbar"><div><h2 className="text-lg font-semibold">Visual model library</h2><p className="ux-muted">{models.data?.items.length??'—'} validated models · select a model for dimensions, rights and templates</p></div><label>Find a model<input type="search" className={field} value={modelSearch} onChange={e=>setModelSearch(e.target.value)} placeholder="Search aircraft, terrain, vehicle…" /></label></div>{models.isPending&&<p role="status">Loading validated models…</p>}<div className="model-gallery">{models.data?.items.filter(m=>m.upload.name.toLowerCase().includes(modelSearch.toLowerCase())).map(m=><article className="model-card" key={m.id}><button className="model-preview-button" aria-label={'Inspect model '+m.upload.name} aria-pressed={search.model===m.id} onClick={()=>{setAdmitOpen(false);void navigate({search:old=>({...old,model:m.id})})}}><Suspense fallback={<p role="status">Loading model preview…</p>}><ModelThumbnail model={m} load={loadModel}/></Suspense><span className="model-card-name">{m.upload.name}<span aria-hidden="true">↗</span></span></button><div className="model-card-meta"><p>{m.validation.bounds.max.map((v,i)=>(v-m.validation.bounds.min[i]).toFixed(1)).join(' × ')} m</p><span>{m.validation.triangles.toLocaleString()} triangles</span><p className="model-license" title={m.upload.license.attribution+' · '+m.upload.license.licenseId}>{m.upload.license.licenseId}</p></div></article>)}</div>{models.isSuccess&&!models.data.items.some(m=>m.upload.name.toLowerCase().includes(modelSearch.toLowerCase()))&&<div className="workspace-empty"><h3>No models match this search</h3><button className="ux-button" onClick={()=>setModelSearch('')}>Clear model search</button></div>}</section>}
   {view==='imports'&&<p>Initial profile: static glTF 2.0/GLB, embedded resources only, at most 16 MiB. External references, archives, compressed extensions, skins and animation are rejected. Units and scene bounds are validated by the import worker. Visual detail does not certify physics or sensor fidelity.</p>}
   {(error || uploads.isError || models.isError || selected.isError || templates.isError || environments.isError || attempts.isError) && <p role="alert">{error || 'Some protected authoring records are unavailable. Check your access, selection and connection.'}</p>}
   {view==='imports'&&<details open={admitOpen} onToggle={(e) => setAdmitOpen(e.currentTarget.open)} className="rounded border border-edge p-3"><summary className="min-h-10 cursor-pointer font-semibold">Admit an asset</summary><section className="space-y-3" aria-label="Admit simulation asset"><p className="ux-muted">Retain reviewed source bytes and send portable geometry for validation. Required rights and provenance remain attached to the asset.</p>
+   <div className="rounded border border-edge bg-panel/60 p-3 space-y-2"><label className="block text-sm font-medium">Pre-fill from normalized pipeline bundle (optional <code>bundle.json</code>)<input className={field} type="file" accept=".json,application/json" onChange={(e) => void loadStagedBundle(e.target.files?.[0] ?? null)} /></label>{stagedBundle && <p className="text-xs ux-muted">Loaded <strong>{stagedBundle.profileId}</strong> · {stagedBundle.triangles.toLocaleString()} tris · {(stagedBundle.bytes / 1024).toFixed(1)} KiB · {stagedBundle.boundsM} · stripped extensions: {stagedBundle.removedExtensions.length ? stagedBundle.removedExtensions.join(', ') : 'none'} · expected SHA-256 <code>{stagedBundle.expectedSha256.slice(0, 12)}…</code>. Attach the matching <code>model.glb</code> and confirm rights below.</p>}</div>
    <div className="grid grid-cols-1 gap-3 md:grid-cols-2"><label>Asset name<input className={field} value={name} maxLength={200} onChange={(e) => setName(e.target.value)} /></label><label>Artifact purpose<select className={field} value={kind} onChange={(e) => setKind(e.target.value as typeof kind)}><option value="MODEL">Portable visual model</option><option value="SOURCE">Authoring source (retained, never executed)</option><option value="ENGINE_VARIANT">Separate engine variant (opaque)</option></select></label><label>Source / import revision<input className={field} value={sourceVersion} maxLength={128} onChange={(e) => setSourceVersion(e.target.value)} /></label><label>Asset file<input className={field} type="file" accept={kind === 'MODEL' ? '.glb,.gltf' : undefined} onChange={(e) => setFile(e.target.files?.[0] ?? null)} /></label><label>Original source reference (HTTPS)<input className={field} value={source} onChange={(e) => setSource(e.target.value)} /></label></div>
    <label>Source and processing provenance<textarea className={field} maxLength={2000} value={provenance} onChange={(e) => setProvenance(e.target.value)} /></label>
    {kind === 'MODEL' && <label>Retained authoring source (optional; must preserve the same license)<select className={field} value={sourceFile} onChange={(e) => setSourceFile(e.target.value)}><option value="">Source reference only</option>{uploads.data?.items.filter((u) => u.kind === 'SOURCE' && u.state === 'STORED').map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select></label>}

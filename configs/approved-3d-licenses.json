@@ -1,0 +1,39 @@
+{
+  "schema": "emad.approved-3d-licenses.v1",
+  "description": "Pre-reviewed license templates allowed for EMAD static 3D asset admission. Perpetual archive and internal simulation rights must be verified by a human steward before adding a provider tier.",
+  "licenses": {
+    "emad-project-owned": {
+      "id": "lic_emad_project_owned_v1",
+      "licenseId": "EMAD-INTERNAL-OWNED",
+      "termsUrl": "https://emad.local/terms/project-owned-assets",
+      "attribution": "EMAD Engineering Team (project-authored static geometry)",
+      "legalBasis": "First-party asset authored and normalized internally for EMAD simulation and inspection exercises.",
+      "allowStorage": true,
+      "allowSimulation": true,
+      "allowRedistribution": false,
+      "archivePermission": "perpetual"
+    },
+    "fal-meshy-commercial": {
+      "id": "lic_fal_meshy_commercial_v1",
+      "licenseId": "FAL-MESHY-PAID-COMMERCIAL",
+      "termsUrl": "https://fal.ai/terms",
+      "attribution": "Generated via fal.ai Meshy paid commercial endpoint from EMAD-cleared reference imagery",
+      "legalBasis": "Paid commercial generation tier reviewed for internal perpetual retention and simulation replay; verify account tier before production admission.",
+      "allowStorage": true,
+      "allowSimulation": true,
+      "allowRedistribution": false,
+      "archivePermission": "perpetual"
+    },
+    "trellis2-local-internal": {
+      "id": "lic_trellis2_local_internal_v1",
+      "licenseId": "TRELLIS-MIT-LOCAL",
+      "termsUrl": "https://github.com/microsoft/TRELLIS/blob/main/LICENSE",
+      "attribution": "Generated on-premise with Microsoft TRELLIS (MIT) from EMAD-cleared reference imagery",
+      "legalBasis": "On-premise generation under MIT license with no third-party data transfer; perpetual internal archive and simulation permitted.",
+      "allowStorage": true,
+      "allowSimulation": true,
+      "allowRedistribution": false,
+      "archivePermission": "perpetual"
+    }
+  }
+}

@@ -366,6 +366,54 @@ tasks:
     cmds:
       - pnpm --dir apps/emad-asset-validator test
 
+  assets:pipeline:test:
+    desc: Build and test the TanStack 3D asset normalization, adapter, ledger, and bake-off pipeline
+    cmds:
+      - pnpm --filter @emad/asset-pipeline test
+
+  assets:normalize:
+    desc: Normalize and validate a GLB/glTF into an EMAD staging bundle (INPUT=path SLUG=slug NAME=name PROFILE=sim-prop-lod0)
+    requires:
+      vars: [INPUT, SLUG, NAME]
+    cmds:
+      - pnpm --filter @emad/asset-pipeline build
+      - node apps/emad-asset-pipeline/dist/src/cli.js normalize --input "{{.INPUT}}" --slug "{{.SLUG}}" --name "{{.NAME}}" --profile "{{.PROFILE | default "sim-prop-lod0"}}"
+
+  assets:sync-sim-pack:
+    desc: Rebuild and validate the offline 3D simulation asset pack under models/sim_assets/
+    cmds:
+      - pnpm --filter @emad/asset-pipeline build
+      - node apps/emad-asset-pipeline/dist/src/cli.js sync-sim-pack --out models/sim_assets
+
+  assets:preview-orientations:
+    desc: Verify axis/pivot/accent invariants across all 17 GLBs and render an orthographic contact sheet PNG
+    cmds:
+      - pnpm --filter @emad/asset-pipeline build
+      - node apps/emad-asset-pipeline/dist/src/cli.js preview-orientations --all --check --out tmp/asset-orientations.png
+
+  assets:benchmark:
+    desc: Run the 3-asset bake-off scorecard (ADAPTER=offline-fixture|fal|trellis2-local OUT=tmp/asset-bakeoff)
+    cmds:
+      - pnpm --filter @emad/asset-pipeline build
+      - node apps/emad-asset-pipeline/dist/src/cli.js benchmark --adapter "{{.ADAPTER | default "offline-fixture"}}" --out "{{.OUT | default "tmp/asset-bakeoff"}}"
+
+  assets:trellis:start:
+    desc: Start the local Microsoft TRELLIS GPU worker (installed on D:\emad-trellis) on port 8890
+    cmds:
+      - >-
+        wsl -d emad-trellis -u root -- env
+        PATH=/opt/trellis-env/bin:/usr/bin:/bin
+        LD_LIBRARY_PATH=/opt/trellis-env/targets/x86_64-linux/lib:/opt/trellis-env/lib
+        HF_HOME=/mnt/d/emad-trellis/cache/hf
+        TORCH_HOME=/mnt/d/emad-trellis/cache/torch
+        U2NET_HOME=/mnt/d/emad-trellis/cache/u2net
+        XDG_CACHE_HOME=/mnt/d/emad-trellis/cache/xdg
+        TMPDIR=/mnt/d/emad-trellis/tmp
+        EMAD_TRELLIS_JOBS_DIR=/mnt/d/emad-trellis/jobs
+        EMAD_TRELLIS_HOST=0.0.0.0
+        EMAD_TRELLIS_PORT={{.PORT | default "8890"}}
+        /opt/trellis-env/bin/python /mnt/c/Users/saleh/Desktop/c4isr-systems/scripts/trellis_worker/server.py
+
   simulation:runtime:build:
     desc: Build the independent headless simulation runtime (use -describe to inspect its build)
     cmds:

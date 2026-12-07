@@ -1,0 +1,27 @@
+{
+  "name": "@emad/asset-pipeline",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {
+    "emad-asset-pipeline": "./dist/src/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsc -p tsconfig.json && node --test dist/test/*.test.js"
+  },
+  "dependencies": {
+    "@gltf-transform/core": "4.5.1",
+    "@gltf-transform/extensions": "4.5.1",
+    "@gltf-transform/functions": "4.5.1",
+    "@tanstack/ai": "1.7.0",
+    "@tanstack/ai-fal": "1.2.0",
+    "meshoptimizer": "1.3.0",
+    "sharp": "0.35.5"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.1",
+    "typescript": "~5.9.0"
+  }
+}

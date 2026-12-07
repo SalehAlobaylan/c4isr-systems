@@ -12,6 +12,10 @@ func simPlatformPermission(method string, parts []string) string {
 		if method == http.MethodGet && len(parts) == 2 {
 			return "operational.read"
 		}
+	case "assets":
+		if method == http.MethodGet && len(parts) == 3 {
+			return "operational.read"
+		}
 	case "biomes":
 		if method == http.MethodGet && (len(parts) == 2 || (len(parts) == 4 && (parts[3] == "terrain.glb" || parts[3] == "imagery.json"))) {
 			return "operational.read"
@@ -56,7 +60,7 @@ func simPlatformPermission(method string, parts []string) string {
 				}
 			}
 		}
-		if len(parts) == 4 && parts[2] == "runs" && method == http.MethodGet {
+		if len(parts) == 4 && (parts[2] == "runs" || parts[2] == "assets") && method == http.MethodGet {
 			return "operational.read"
 		}
 		if len(parts) == 5 && parts[2] == "runs" {

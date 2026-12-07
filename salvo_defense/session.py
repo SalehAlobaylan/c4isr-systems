@@ -528,6 +528,7 @@ class SalvoStepSession:
                 "batteryTier": f.battery_tier,
                 "trackId": f.track_id,
                 "enu": [round(float(v), 1) for v in f.pos],
+                "velEnu": [round(float(v), 1) for v in f.vel],
             }
             for f in self.interceptors
             if f.active
@@ -535,13 +536,17 @@ class SalvoStepSession:
         civil_out = []
         for ct in self.civilian_tracks:
             in_gap, _, gap_reason = ct.gap_state_at(t_s)
+            p_now = ct.position_at(t_s)
+            p_ahead = ct.position_at(t_s + 0.5)
+            vel_ct = (p_ahead - p_now) / 0.5
             civil_out.append(
                 {
                     "id": ct.id,
                     "callsign": ct.callsign,
                     "kind": ct.kind,
                     "epistemicOrigin": ct.epistemic_origin,
-                    "enu": [round(float(v), 1) for v in ct.position_at(t_s)],
+                    "enu": [round(float(v), 1) for v in p_now],
+                    "velEnu": [round(float(v), 1) for v in vel_ct],
                     "safetyRadiusM": ct.safety_radius_m,
                     "safetyHalfHeightM": ct.safety_half_height_m,
                     "inGap": in_gap,

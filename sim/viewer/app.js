@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { SimAssetRegistry } from '../shared/sim-asset-loader.js';
 
 const API_BASE = (() => {
   const p = window.location.pathname;
@@ -23,6 +24,8 @@ async function loadGlbAuth(url) {
   loader.setRequestHeader(apiHeaders());
   return loader.loadAsync(url);
 }
+
+const simAssets = new SimAssetRegistry({ apiBase: API_BASE, getHeaders: apiHeaders });
 
 // Coordinate conversion matching EMAD prepare_display_terrain.py:
 // ENU [east, north, up] -> Three.js [east, up, -north]
@@ -439,6 +442,7 @@ async function init() {
     truth: new THREE.Group(),
     obs: new THREE.Group(),
     shrapnel: new THREE.Group(),
+    roadBarriers: new THREE.Group(),
   };
   Object.values(layerGroups).forEach((g) => worldRoot.add(g));
 
@@ -722,7 +726,30 @@ async function init() {
     replay = await repRes.json();
     if (replay.truthRedacted) activeViewScope = 'operator';
     syncViewScopeButtons(scopeNote);
-    await loadEnvironmentGeometry(replay, ep);
+    await Promise.all([
+      loadEnvironmentGeometry(replay, ep),
+      simAssets.preloadRoles([
+        'ballistic_missile',
+        'cruise_missile',
+        'one_way_uav',
+        'interceptor',
+        'radar',
+        'tier1_sam',
+        'civilian_airliner',
+        'commercial_vessel',
+        'municipal_barrier_clean',
+        'municipal_barrier_dusty',
+        'traffic_cone',
+        'debris_marker',
+      ]),
+    ]);
+    const glbBadge = document.getElementById('glb-asset-status');
+    if (glbBadge) {
+      const st = simAssets.getStats();
+      glbBadge.textContent = st.loadedRoles > 0
+        ? `(${st.loadedRoles} GLB · ${st.loadedTrellis} TRELLIS)`
+        : '(fallback)';
+    }
 
     // Populate run switcher
     if (ep.serviceMode && ep.allRuns.length > 0) {
@@ -829,6 +856,7 @@ async function init() {
     for (const ct of replay.civilianTraffic || []) {
       const grp = new THREE.Group();
       const isAir = ct.kind !== 'commercial_vessel';
+      const procHull = new THREE.Group();
       const body = new THREE.Mesh(
         isAir ? new THREE.ConeGeometry(24, 90, 6) : new THREE.BoxGeometry(28, 16, 75),
         new THREE.MeshStandardMaterial({
@@ -839,14 +867,19 @@ async function init() {
         })
       );
       if (isAir) body.rotation.x = Math.PI / 2;
-      grp.add(body);
+      procHull.add(body);
       if (isAir) {
         const wing = new THREE.Mesh(
           new THREE.BoxGeometry(115, 4, 22),
           new THREE.MeshStandardMaterial({ color: 0xbae6fd, emissive: 0x0369a1, emissiveIntensity: 0.3 })
         );
-        grp.add(wing);
+        procHull.add(wing);
       }
+      const civilMesh = simAssets.instantiate(isAir ? 'civilian_airliner' : 'commercial_vessel', {
+        fallbackNode: procHull,
+        accentColor: isAir ? 0x38bdf8 : 0x5eead4,
+      });
+      grp.add(civilMesh);
       const sRad = ct.safety_radius_m || (isAir ? 1500 : 400);
       const sHalfH = ct.safety_half_height_m || (isAir ? 450 : 120);
       const safetyCyl = new THREE.Mesh(
@@ -922,10 +955,24 @@ async function init() {
       ? enuToThree(firstRunObj.truth.threatTrajectory[0].enu)
       : sceneCenter;
 
-    const radarObj = createRadarStation(radarPos);
+    const radarObj = createRadarStation(new THREE.Vector3(0, 0, 0));
+    const radarAsset = simAssets.instantiate('radar', {
+      fallbackNode: radarObj.root,
+      accentColor: 0x58d5ff,
+    });
+    radarAsset.position.copy(radarPos);
     radarRotor = radarObj.rotor;
-    layerGroups.staticSites.add(radarObj.root);
-    layerGroups.staticSites.add(createLauncherStation(launcherPos, firstThreatStart));
+    layerGroups.staticSites.add(radarAsset);
+
+    const procLauncher = createLauncherStation(new THREE.Vector3(0, 0, 0), firstThreatStart.clone().sub(launcherPos));
+    const launcherAsset = simAssets.instantiate('tier1_sam', {
+      fallbackNode: procLauncher,
+      accentColor: 0x69f0ae,
+    });
+    launcherAsset.position.copy(launcherPos);
+    const dirToThreat = new THREE.Vector3().subVectors(firstThreatStart, launcherPos);
+    launcherAsset.rotation.y = Math.atan2(dirToThreat.x, dirToThreat.z);
+    layerGroups.staticSites.add(launcherAsset);
 
     const ring = new THREE.Mesh(
       new THREE.RingGeometry(protRadius - 10, protRadius + 10, 64),
@@ -999,6 +1046,7 @@ async function init() {
     disposeGroup(layerGroups.truth);
     disposeGroup(layerGroups.obs);
     disposeGroup(layerGroups.shrapnel);
+    disposeGroup(layerGroups.roadBarriers);
     disposeGroup(layerGroups.optimizer);
     disposeGroup(layerGroups.ghostCompare);
     disposeGroup(layerGroups.guides);
@@ -1055,7 +1103,11 @@ async function init() {
       activeThreatLine = null;
     }
 
-    threatModel = createThreatModel(currentRun.threatKind || 'one_way_uav');
+    const threatRole = currentRun.threatKind || 'one_way_uav';
+    threatModel = simAssets.instantiate(threatRole, {
+      fallbackNode: createThreatModel(threatRole),
+      accentColor: 0xff5c72,
+    });
     threatModel.visible = false;
     layerGroups.truth.add(threatModel);
 
@@ -1084,7 +1136,10 @@ async function init() {
     } else {
       activeIntLine = null;
     }
-    interceptorModel = createInterceptorModel();
+    interceptorModel = simAssets.instantiate('interceptor', {
+      fallbackNode: createInterceptorModel(),
+      accentColor: 0x69f0ae,
+    });
     interceptorModel.visible = false;
     layerGroups.obs.add(interceptorModel);
 
@@ -1265,6 +1320,26 @@ async function init() {
       }
 
       layerGroups.shrapnel.add(buildEllipseLine(tr.shrapnel.footprint, 0xffca63, false));
+
+      // Instanced municipal road barriers & cones at road shrapnel impact locations
+      const roadSites = tr.shrapnel.impacts
+        .filter((imp) => imp.category === 'road' && Array.isArray(imp.enu))
+        .map((imp) => ({ enu: imp.enu }));
+      if (roadSites.length > 0) {
+        const dustVis = Number(replay.atmosphere?.visibilityKm ?? 15);
+        const variant = dustVis < 5 ? 'municipal_barrier_dusty' : 'municipal_barrier_clean';
+        layerGroups.roadBarriers.add(
+          simAssets.buildInstancedRoadBarriers(roadSites, { variant, enuToThree })
+        );
+      }
+      const hazDebrisSites = tr.shrapnel.impacts
+        .filter((imp) => imp.hazardous && Array.isArray(imp.enu))
+        .map((imp) => ({ enu: imp.enu }));
+      if (hazDebrisSites.length > 0) {
+        layerGroups.roadBarriers.add(
+          simAssets.buildInstancedDebrisClusters(hazDebrisSites, { enuToThree })
+        );
+      }
     }
 
     // 6. Populate Policy Tabs, Metrics HUD, and Timeline Event Bookmarks
@@ -1380,7 +1455,11 @@ async function init() {
           s0.enu[1] + (s1.enu[1] - s0.enu[1]) * u,
           s0.enu[2] + (s1.enu[2] - s0.enu[2]) * u,
         ]);
-        nxt = enuToThree(s1.enu);
+        nxt = pos.clone().add(enuToThree([
+          s1.enu[0] - s0.enu[0],
+          s1.enu[1] - s0.enu[1],
+          s1.enu[2] - s0.enu[2],
+        ]));
       } else {
         const s = actor.track.start_enu;
         const v = actor.track.vel_enu;
@@ -1388,7 +1467,7 @@ async function init() {
         nxt = enuToThree([s[0] + v[0] * (t + 1), s[1] + v[1] * (t + 1), s[2] + v[2] * (t + 1)]);
       }
       actor.group.position.copy(pos);
-      if (pos.distanceToSquared(nxt) > 1e-4) actor.group.lookAt(nxt);
+      if (pos.distanceToSquared(nxt) > 1e-4) actor.group.lookAt(toWorldPos(nxt));
       if (actor.gapHalo) {
         let inGap = false;
         let unc = 0;
@@ -1419,7 +1498,7 @@ async function init() {
       threatModel.visible = true;
       threatModel.position.copy(th.pos);
       if (th.vel.lengthSq() > 1e-4) {
-        threatModel.lookAt(th.pos.clone().add(th.vel));
+        threatModel.lookAt(toWorldPos(th.pos.clone().add(th.vel)));
       }
       if (activeThreatLine) {
         let count = 0;
@@ -1455,7 +1534,7 @@ async function init() {
       interceptorModel.visible = true;
       interceptorModel.position.copy(ic.pos);
       if (ic.vel.lengthSq() > 1e-4) {
-        interceptorModel.lookAt(ic.pos.clone().add(ic.vel));
+        interceptorModel.lookAt(toWorldPos(ic.pos.clone().add(ic.vel)));
       }
       if (activeIntLine) {
         let count = 0;
@@ -1640,11 +1719,16 @@ async function init() {
     'tog-truth': layerGroups.truth,
     'tog-obs': layerGroups.obs,
     'tog-shrapnel': layerGroups.shrapnel,
+    'tog-road-barriers': layerGroups.roadBarriers,
   };
   for (const [id, grp] of Object.entries(toggleMap)) {
     const el = document.getElementById(id);
-    el.onchange = () => { grp.visible = el.checked; };
+    if (el) el.onchange = () => { grp.visible = el.checked; };
   }
+  const togGlb = document.getElementById('tog-glb-assets');
+  if (togGlb) togGlb.onchange = () => simAssets.setUseGlb(togGlb.checked);
+  const togMetric = document.getElementById('tog-metric-scale');
+  if (togMetric) togMetric.onchange = () => simAssets.setScaleMode(togMetric.checked ? 'metric' : 'tactical');
 
   // What-If Threat Kind auto-defaults & wind presets
   document.getElementById('wi-kind').onchange = (e) => {

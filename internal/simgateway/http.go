@@ -68,6 +68,8 @@ func (s *Service) Close() {
 func (s *Service) Mount(r chi.Router) {
 	r.Route("/sim-platform", func(sr chi.Router) {
 		sr.Get("/health", s.handleHealth)
+		sr.Get("/assets/catalog", s.proxyWorkerGET("/api/assets/catalog"))
+		sr.Get("/assets/{file}", s.handleSimAssetGLB)
 		sr.Get("/biomes", s.proxyWorkerGET("/api/biomes"))
 		sr.Get("/biomes/{id}/terrain.glb", s.handleBiomeAsset("terrain.glb"))
 		sr.Get("/biomes/{id}/imagery.json", s.handleBiomeAsset("imagery.json"))
@@ -95,6 +97,8 @@ func (s *Service) Mount(r chi.Router) {
 			engine := eng
 			sr.Route("/"+engine, func(er chi.Router) {
 				er.Get("/health", s.proxyWorkerGET("/api/"+engine+"/health"))
+				er.Get("/assets/catalog", s.proxyWorkerGET("/api/assets/catalog"))
+				er.Get("/assets/{file}", s.handleSimAssetGLB)
 				er.Get("/environments", s.proxyWorkerGET("/api/"+engine+"/environments"))
 				er.Get("/networks", s.handleListNetworks)
 				er.Get("/runs", s.handleListEngineRuns(engine))
@@ -204,6 +208,44 @@ func (s *Service) proxyWorkerPOST(targetPath string) http.HandlerFunc {
 		w.WriteHeader(st)
 		_, _ = w.Write(raw)
 	}
+}
+
+func isValidSimAssetFile(file string) bool {
+	if !strings.HasSuffix(file, ".glb") || len(file) <= 4 || len(file) > 68 {
+		return false
+	}
+	stem := strings.TrimSuffix(file, ".glb")
+	for i := 0; i < len(stem); i++ {
+		c := stem[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Service) handleSimAssetGLB(w http.ResponseWriter, r *http.Request) {
+	file := chi.URLParam(r, "file")
+	if !isValidSimAssetFile(file) {
+		httpx.Error(w, apperr.BadRequest("invalid simulation asset filename"))
+		return
+	}
+	st, ctype, raw, err := s.Worker.Do(r.Context(), "GET", "/api/assets/"+file, nil)
+	if err != nil {
+		httpx.Error(w, apperr.New(apperr.CodeInternal, "compute worker unavailable"))
+		return
+	}
+	if ctype != "" {
+		w.Header().Set("Content-Type", ctype)
+	}
+	if st == http.StatusOK {
+		w.Header().Set("Cache-Control", "private, max-age=86400")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+	} else {
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	w.WriteHeader(st)
+	_, _ = w.Write(raw)
 }
 
 func (s *Service) handleBiomeAsset(asset string) http.HandlerFunc {

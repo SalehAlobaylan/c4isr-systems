@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from '@tanstack/react-router'
 import type { FeatureCollection } from 'geojson'
 import { ExternalLinkIcon, RadarIcon, RefreshIcon } from '@/components/icons'
 import {
@@ -345,14 +346,19 @@ export function SimulationSetupPanel({
                 <strong>Engine ready</strong> · <code>{health.engineVersion.replace('emad-sim-py-', 'v')}</code> ·{' '}
                 {health.viewerOrigin}
               </p>
-              <a
-                className="ux-button"
-                href={`${health.viewerOrigin}/?mapOrigin=${encodeURIComponent(window.location.origin)}`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                Open 3D ↗
-              </a>
+              <div className="flex items-center gap-1.5">
+                <Link className="ux-button text-xs" to="/simulation-assets" title="Browse 17 TRELLIS PBR 3D simulation assets">
+                  3D Assets
+                </Link>
+                <a
+                  className="ux-button"
+                  href={`${health.viewerOrigin}/?mapOrigin=${encodeURIComponent(window.location.origin)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Open 3D ↗
+                </a>
+              </div>
             </div>
             {health.engineVersion === 'emad-sim-py-0.1.0' && (
               <p className="text-xs ux-notice">

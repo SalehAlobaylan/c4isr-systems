@@ -431,3 +431,54 @@ func TestJobIDValidationCancelAndBoundedReplayCache(t *testing.T) {
 		t.Fatalf("expected bounded cache size %d, got map=%d order=%d", maxCachedReplayBlobs, len(m), len(order))
 	}
 }
+
+func TestGatewaySimAssetProxyAndValidation(t *testing.T) {
+	glbPayload := []byte("glTF\x02\x00\x00\x00dummy-glb")
+	workerHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/assets/catalog":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"schema":"emad.sim-asset-catalog.v1","assets":{"traffic_cone":{"file":"traffic_cone.glb"}}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/assets/traffic_cone.glb":
+			w.Header().Set("Content-Type", "model/gltf-binary")
+			_, _ = w.Write(glbPayload)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	svc := NewService("http://sim-worker.local", "", 1, true, nil, nil, nil)
+	svc.Worker.HTTP = &http.Client{Transport: handlerTransport(workerHandler)}
+	defer svc.Close()
+
+	router := chi.NewRouter()
+	svc.Mount(router)
+
+	// Catalog works both at /sim-platform/assets/catalog and engine-scoped /sim-platform/salvo/assets/catalog
+	for _, p := range []string{"/sim-platform/assets/catalog", "/sim-platform/salvo/assets/catalog"} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "traffic_cone") {
+			t.Fatalf("GET %s failed: status=%d body=%s", p, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Valid GLB filename proxies cleanly with nosniff + cache headers
+	recGlb := httptest.NewRecorder()
+	router.ServeHTTP(recGlb, httptest.NewRequest(http.MethodGet, "/sim-platform/sim/assets/traffic_cone.glb", nil))
+	if recGlb.Code != http.StatusOK || !bytes.Equal(recGlb.Body.Bytes(), glbPayload) {
+		t.Fatalf("expected valid GLB proxy, got status=%d len=%d", recGlb.Code, recGlb.Body.Len())
+	}
+	if recGlb.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("expected X-Content-Type-Options: nosniff")
+	}
+
+	// Malformed or non-.glb asset filename fails closed with 400
+	for _, bad := range []string{"/sim-platform/assets/secret.txt", "/sim-platform/sim/assets/bad$name.glb"} {
+		recBad := httptest.NewRecorder()
+		router.ServeHTTP(recBad, httptest.NewRequest(http.MethodGet, bad, nil))
+		if recBad.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for %s, got %d", bad, recBad.Code)
+		}
+	}
+}

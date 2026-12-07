@@ -26,6 +26,8 @@ import sys
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
+from sim_core.http_base import serve_shared_viewer_asset
+from sim_core.sim_assets import SimAssetCatalogStore, serve_sim_assets_route
 from sim_core.truth_filter import filter_sim_replay
 
 from ..service import SimulationService
@@ -65,6 +67,7 @@ class ReplayRouter:
         self.glb_path = Path(glb_path).resolve() if glb_path else None
         self.imagery_path = Path(imagery_path).resolve() if imagery_path else None
         self.service = service
+        self.asset_catalog = SimAssetCatalogStore(REPO_ROOT)
 
     @staticmethod
     def _json_response(payload: Any, status: int = HTTPStatus.OK) -> tuple[int, str, bytes]:
@@ -99,6 +102,12 @@ class ReplayRouter:
             if not str(target).startswith(str(THREE_ROOT.resolve())):
                 return int(HTTPStatus.FORBIDDEN), "text/plain; charset=utf-8", b"Forbidden"
             return self._file_response(target, "application/javascript")
+        shared_res = serve_shared_viewer_asset(req_path)
+        if shared_res is not None:
+            return shared_res
+        assets_res = serve_sim_assets_route(self.asset_catalog, req_path, method=method)
+        if assets_res is not None:
+            return assets_res
 
         # Multi-run interactive service API
         if self.service is not None:
