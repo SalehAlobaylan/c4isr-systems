@@ -30,6 +30,7 @@ import (
 	"github.com/SalehAlobaylan/c4isr-systems/internal/externaltracks"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/geoenv"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/geospatial"
+	"github.com/SalehAlobaylan/c4isr-systems/internal/googlecontext"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/imagery"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/incidents"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/investigations"
@@ -78,15 +79,29 @@ type App struct {
 	simGateway         *simgateway.Service
 	staleMonitorCancel context.CancelFunc
 	staleMonitorDone   <-chan struct{}
+	googlePurgerCancel context.CancelFunc
+	googlePurgerDone   <-chan struct{}
 }
 
 type ingestionOptions struct {
-	artifactStore artifacts.Store
-	scenariosDir  string
-	locations     publicingest.Registry
-	fetcher       publicingest.Fetcher
+	artifactStore       artifacts.Store
+	scenariosDir        string
+	locations           publicingest.Registry
+	fetcher             publicingest.Fetcher
+	googleContextClient googlecontext.Client
+	googleContextLLM    googlecontext.LLMClient
 }
 type Option func(*ingestionOptions)
+
+// WithGoogleContextClient supplies a custom or fake Google Context client (e.g. in tests).
+func WithGoogleContextClient(client googlecontext.Client) Option {
+	return func(o *ingestionOptions) { o.googleContextClient = client }
+}
+
+// WithGoogleContextLLM supplies a custom or fake Copilot LLM planner/synthesizer.
+func WithGoogleContextLLM(llm googlecontext.LLMClient) Option {
+	return func(o *ingestionOptions) { o.googleContextLLM = llm }
+}
 
 func WithArtifactStore(store artifacts.Store) Option {
 	return func(o *ingestionOptions) { o.artifactStore = store }
@@ -277,6 +292,13 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, options ..
 		artifactStore,
 		logger,
 	)
+	googleContextSvc := googlecontext.NewService(
+		cfg.GoogleContext,
+		ingestion.googleContextClient,
+		googlecontext.NewPostgresBudgetManager(pool, cfg.GoogleContext),
+		googlecontext.NewPostgresRepository(pool),
+		ingestion.googleContextLLM,
+	)
 	router := buildRouter(cfg, logger, pool, metrics, lookupOperator, identityStore, moduleHandlers{
 		blobStore:       artifactStore,
 		recordings:      recorder,
@@ -284,6 +306,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, options ..
 		studio:          studio,
 		runtime:         &simruntime.Broker{Pool: pool, Scenes: studio, Exercise: native, Recorder: recorder, AdmittedBuilds: cfg.RuntimeBuilds},
 		simGateway:      simGatewaySvc,
+		googleContext:   googlecontext.NewHandler(googleContextSvc),
 		contextRecords:  publiccontext.Service{Pool: pool},
 		externalTracks:  externaltracks.Service{Pool: pool},
 		artifacts:       artifacts.Handler{Service: artifactSvc},
@@ -320,6 +343,11 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, options ..
 	if !cfg.MapOnly() {
 		staleMonitorCancel, staleMonitorDone = startFreshnessMonitor(freshnessMonitor, freshnessPolicy, logger, identityStore, clock)
 	}
+	var googlePurgerCancel context.CancelFunc
+	var googlePurgerDone <-chan struct{}
+	if googlecontext.SchemaInstalled(ctx, pool) {
+		googlePurgerCancel, googlePurgerDone = googlecontext.StartPurger(pool, logger, 15*time.Minute)
+	}
 
 	poolClosed = true
 	return &App{
@@ -331,6 +359,8 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, options ..
 		simGateway:         simGatewaySvc,
 		staleMonitorCancel: staleMonitorCancel,
 		staleMonitorDone:   staleMonitorDone,
+		googlePurgerCancel: googlePurgerCancel,
+		googlePurgerDone:   googlePurgerDone,
 	}, nil
 }
 
@@ -354,6 +384,19 @@ func (a *App) Close() {
 			}
 		}
 		a.staleMonitorCancel = nil
+	}
+	if a.googlePurgerCancel != nil {
+		a.googlePurgerCancel()
+		if a.googlePurgerDone != nil {
+			select {
+			case <-a.googlePurgerDone:
+			case <-time.After(5 * time.Second):
+				if a.logger != nil {
+					a.logger.Warn("google context purger did not stop before timeout")
+				}
+			}
+		}
+		a.googlePurgerCancel = nil
 	}
 	if a.scenarios != nil {
 		// Drain scenario engines before closing the pool. The scenario service
@@ -419,6 +462,7 @@ type moduleHandlers struct {
 	studio          *simscene.Service
 	runtime         *simruntime.Broker
 	simGateway      *simgateway.Service
+	googleContext   *googlecontext.Handler
 	recordings      *recordings.Service
 	modelAssets     *modelassets.Service
 	contextRecords  publiccontext.Service
@@ -546,6 +590,9 @@ func buildRouter(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool, met
 		}
 		if h.simGateway != nil {
 			h.simGateway.Mount(r)
+		}
+		if h.googleContext != nil {
+			h.googleContext.Mount(r)
 		}
 		h.contextRecords.Mount(r)
 		h.externalTracks.Mount(r)

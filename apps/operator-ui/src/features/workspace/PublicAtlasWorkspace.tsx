@@ -98,6 +98,7 @@ import type { CovPlacementTool } from './map-panels/coverageClient'
 import { SalvoSetupPanel } from './map-panels/SalvoSetupPanel'
 import type { SalvoPlacementTool } from './map-panels/salvoClient'
 import { BenchmarksPanel } from './map-panels/BenchmarksPanel'
+import { GoogleContextDrawer } from './map-panels/GoogleContextDrawer'
 import { SimulationSetupPanel } from './map-panels/SimulationSetupPanel'
 import type { SimPlacementTool } from './map-panels/simClient'
 import { SpatialToolsPanel } from './map-panels/SpatialToolsPanel'
@@ -2180,6 +2181,13 @@ export function PublicAtlasWorkspace() {
         regionLabel: 'Monte Carlo and AI benchmarks',
       }
     }
+    if (panels.panel === 'place-intel') {
+      return {
+        title: 'Hybrid Place Intelligence',
+        subtitle: 'Owned Layer-1 open places, $0 Place ID crosswalk, Area Score & feature-flagged Google Agent Tools',
+        regionLabel: 'Hybrid place intelligence',
+      }
+    }
     if (tool) {
       return {
         title: toolNames[tool],
@@ -2622,6 +2630,38 @@ export function PublicAtlasWorkspace() {
               registerMapClick={registerSimMapClick}
             />
           )}
+
+          {panels.panel === 'place-intel' && (() => {
+            const rawB = boundsOf(exactSelection ?? sketchArea ?? scope)
+            const activeStudyBounds =
+              rawB && rawB[2] > rawB[0] && rawB[3] > rawB[1]
+                ? { west: rawB[0], south: rawB[1], east: rawB[2], north: rawB[3] }
+                : undefined
+            const activeStudyCenter = activeStudyBounds
+              ? {
+                  latitude: (activeStudyBounds.south + activeStudyBounds.north) / 2,
+                  longitude: (activeStudyBounds.west + activeStudyBounds.east) / 2,
+                }
+              : undefined
+            return (
+              <GoogleContextDrawer
+                resource={session.resource}
+                studyAreaName={regionName || undefined}
+                studyBounds={activeStudyBounds}
+                studyCenter={activeStudyCenter}
+                selectedFeatureId={
+                  selected[0] ? String(selected[0].id ?? selected[0].properties?.recordId ?? '') : undefined
+                }
+                selectedFeatureLabel={
+                  selected[0] ? String(selected[0].properties?.name ?? selected[0].properties?.title ?? '') : undefined
+                }
+                onOpenCleanRoomAssessment={(hint) => {
+                  setMapError(hint.reminder)
+                  openTool('investigations')
+                }}
+              />
+            )
+          })()}
         </MapDrawer>
 
         {/* MAP CANVAS REGION */}
@@ -2870,6 +2910,7 @@ export function PublicAtlasWorkspace() {
             }
             onLocate={locate}
             onInspect={inspectRecord}
+            onOpenPlaceIntel={() => panels.togglePanel('place-intel', 'Hybrid Place Intelligence')}
             onShowPixels={(id) => {
               setCaptureId(id)
               openLayersAt('imagery')

@@ -323,6 +323,9 @@ func PolicyFor(method, rawPath string) RoutePolicy {
 			return RoutePolicy{Known: true, Permission: "connectors.execute"}
 		}
 	}
+	if perm := googleContextPermission(method, parts); perm != "" {
+		return RoutePolicy{Known: true, Permission: perm}
+	}
 	if len(parts) > 0 && parts[0] == "geography" {
 		if method == http.MethodPost && len(parts) == 2 && parts[1] == "place-handoffs" {
 			return RoutePolicy{Known: true, Permission: "context.export"}

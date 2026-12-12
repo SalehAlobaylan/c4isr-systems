@@ -70,6 +70,56 @@ type Config struct {
 	// The identity store persists hashes, expiry, and revocation. Provisioned
 	// database credentials can replace these with DatabaseAuth enabled.
 	AuthTokens map[string]string
+
+	// GoogleContext configures the optional, feature-flagged Google Maps Platform
+	// Agent Tools & Places Aggregate intelligence sidecar (off by default).
+	GoogleContext GoogleContextConfig
+}
+
+// GoogleContextConfig governs EMAD's isolated Google Maps Agent Tools sidecar.
+type GoogleContextConfig struct {
+	Enabled                 bool
+	APIKey                  string
+	MapsToolsBaseURL        string
+	AreaInsightsBaseURL     string
+	ProEnabled              bool
+	AllowWeatherTool        bool
+	CompositeMapOverlay     bool
+	EssentialsMonthlyCap    int64
+	EssentialsDailyCap      int64
+	ProMonthlyCap           int64
+	ProDailyCap             int64
+	AggregateMonthlyCap     int64
+	AggregateDailyCap       int64
+	MaxToolsPerPrompt       int
+	BudgetGroup             string
+	CopilotLLMProvider      string
+	CopilotLLMEndpoint      string
+	CopilotLLMModel         string
+	CopilotLLMAPIKey        string
+	CopilotLLMZeroRetention bool
+}
+
+// DefaultGoogleContextConfig returns production-safe defaults staying inside
+// Google Maps Platform's monthly free allowances with the sidecar disabled.
+func DefaultGoogleContextConfig() GoogleContextConfig {
+	return GoogleContextConfig{
+		Enabled:              false,
+		MapsToolsBaseURL:     "https://mapstools.googleapis.com",
+		AreaInsightsBaseURL:  "https://areainsights.googleapis.com",
+		ProEnabled:           false,
+		AllowWeatherTool:     false,
+		CompositeMapOverlay:  false,
+		EssentialsMonthlyCap: 9500,
+		EssentialsDailyCap:   500,
+		ProMonthlyCap:        4500,
+		ProDailyCap:          250,
+		AggregateMonthlyCap:  4500,
+		AggregateDailyCap:    250,
+		MaxToolsPerPrompt:    4,
+		BudgetGroup:          "default",
+		CopilotLLMProvider:   "deterministic",
+	}
 }
 
 // FreshnessPolicy projects the configured thresholds onto the freshness
@@ -223,10 +273,101 @@ func Load() (Config, error) {
 		}
 		cfg.SimMaxConcurrentJobs = parsed
 	}
+	if cfg.GoogleContext, err = loadGoogleContextConfig(); err != nil {
+		return Config{}, err
+	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
+}
+
+func loadGoogleContextConfig() (GoogleContextConfig, error) {
+	gc := DefaultGoogleContextConfig()
+	var err error
+	if raw := os.Getenv("C4ISR_GOOGLE_CONTEXT_ENABLED"); raw != "" {
+		if gc.Enabled, err = parseBool("C4ISR_GOOGLE_CONTEXT_ENABLED", raw); err != nil {
+			return GoogleContextConfig{}, err
+		}
+	}
+	if gc.APIKey, err = secretEnv("C4ISR_GOOGLE_MAPS_API_KEY"); err != nil {
+		return GoogleContextConfig{}, err
+	}
+	if raw := strings.TrimRight(strings.TrimSpace(os.Getenv("C4ISR_GOOGLE_MAPSTOOLS_BASE_URL")), "/"); raw != "" {
+		gc.MapsToolsBaseURL = raw
+	}
+	if raw := strings.TrimRight(strings.TrimSpace(os.Getenv("C4ISR_GOOGLE_AREAINSIGHTS_BASE_URL")), "/"); raw != "" {
+		gc.AreaInsightsBaseURL = raw
+	}
+	if raw := os.Getenv("C4ISR_GOOGLE_PRO_ENABLED"); raw != "" {
+		if gc.ProEnabled, err = parseBool("C4ISR_GOOGLE_PRO_ENABLED", raw); err != nil {
+			return GoogleContextConfig{}, err
+		}
+	}
+	if raw := os.Getenv("C4ISR_GOOGLE_ALLOW_WEATHER_TOOL"); raw != "" {
+		if gc.AllowWeatherTool, err = parseBool("C4ISR_GOOGLE_ALLOW_WEATHER_TOOL", raw); err != nil {
+			return GoogleContextConfig{}, err
+		}
+	}
+	if raw := os.Getenv("C4ISR_GOOGLE_COMPOSITE_MAP_OVERLAY"); raw != "" {
+		if gc.CompositeMapOverlay, err = parseBool("C4ISR_GOOGLE_COMPOSITE_MAP_OVERLAY", raw); err != nil {
+			return GoogleContextConfig{}, err
+		}
+	}
+	if gc.EssentialsMonthlyCap, err = int64Env("C4ISR_GOOGLE_ESSENTIALS_MONTHLY_CAP", gc.EssentialsMonthlyCap); err != nil {
+		return GoogleContextConfig{}, err
+	}
+	if gc.EssentialsDailyCap, err = int64Env("C4ISR_GOOGLE_ESSENTIALS_DAILY_CAP", gc.EssentialsDailyCap); err != nil {
+		return GoogleContextConfig{}, err
+	}
+	if gc.ProMonthlyCap, err = int64Env("C4ISR_GOOGLE_PRO_MONTHLY_CAP", gc.ProMonthlyCap); err != nil {
+		return GoogleContextConfig{}, err
+	}
+	if gc.ProDailyCap, err = int64Env("C4ISR_GOOGLE_PRO_DAILY_CAP", gc.ProDailyCap); err != nil {
+		return GoogleContextConfig{}, err
+	}
+	if gc.AggregateMonthlyCap, err = int64Env("C4ISR_GOOGLE_AGGREGATE_MONTHLY_CAP", gc.AggregateMonthlyCap); err != nil {
+		return GoogleContextConfig{}, err
+	}
+	if gc.AggregateDailyCap, err = int64Env("C4ISR_GOOGLE_AGGREGATE_DAILY_CAP", gc.AggregateDailyCap); err != nil {
+		return GoogleContextConfig{}, err
+	}
+	if raw := strings.TrimSpace(os.Getenv("C4ISR_GOOGLE_MAX_TOOLS_PER_PROMPT")); raw != "" {
+		parsed, parseErr := strconv.Atoi(raw)
+		if parseErr != nil || parsed < 1 || parsed > 10 {
+			return GoogleContextConfig{}, fmt.Errorf("C4ISR_GOOGLE_MAX_TOOLS_PER_PROMPT must be between 1 and 10")
+		}
+		gc.MaxToolsPerPrompt = parsed
+	}
+	if raw := strings.TrimSpace(os.Getenv("C4ISR_GOOGLE_BUDGET_GROUP")); raw != "" {
+		gc.BudgetGroup = raw
+	}
+	if raw := strings.ToLower(strings.TrimSpace(os.Getenv("C4ISR_COPILOT_LLM_PROVIDER"))); raw != "" {
+		gc.CopilotLLMProvider = raw
+	}
+	gc.CopilotLLMEndpoint = strings.TrimRight(strings.TrimSpace(os.Getenv("C4ISR_COPILOT_LLM_ENDPOINT")), "/")
+	gc.CopilotLLMModel = strings.TrimSpace(os.Getenv("C4ISR_COPILOT_LLM_MODEL"))
+	if gc.CopilotLLMAPIKey, err = secretEnv("C4ISR_COPILOT_LLM_API_KEY"); err != nil {
+		return GoogleContextConfig{}, err
+	}
+	if raw := os.Getenv("C4ISR_COPILOT_LLM_ZERO_RETENTION_ATTESTED"); raw != "" {
+		if gc.CopilotLLMZeroRetention, err = parseBool("C4ISR_COPILOT_LLM_ZERO_RETENTION_ATTESTED", raw); err != nil {
+			return GoogleContextConfig{}, err
+		}
+	}
+	return gc, nil
+}
+
+func int64Env(key string, fallback int64) (int64, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback, nil
+	}
+	parsed, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || parsed < 0 {
+		return 0, fmt.Errorf("%s must be a non-negative integer", key)
+	}
+	return parsed, nil
 }
 
 const (
@@ -352,6 +493,51 @@ func (cfg Config) Validate() error {
 		if environment == EnvironmentProduction && u.Scheme != "https" && u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost" {
 			return fmt.Errorf("C4ISR_SIM_WORKER_URL requires HTTPS off loopback in production")
 		}
+	}
+	if err := validateGoogleContextConfig(cfg.GoogleContext, environment); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateGoogleContextConfig(gc GoogleContextConfig, environment string) error {
+	if !gc.Enabled {
+		return nil
+	}
+	if strings.TrimSpace(gc.APIKey) == "" {
+		return fmt.Errorf("C4ISR_GOOGLE_MAPS_API_KEY is required when C4ISR_GOOGLE_CONTEXT_ENABLED=true")
+	}
+	for name, rawURL := range map[string]string{
+		"C4ISR_GOOGLE_MAPSTOOLS_BASE_URL":    gc.MapsToolsBaseURL,
+		"C4ISR_GOOGLE_AREAINSIGHTS_BASE_URL": gc.AreaInsightsBaseURL,
+	} {
+		u, err := url.Parse(rawURL)
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
+			return fmt.Errorf("%s must be a valid HTTP(S) origin without credentials", name)
+		}
+		isLoopback := u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost"
+		if u.Scheme != "https" && (environment == EnvironmentProduction || environment == EnvironmentStaging || !isLoopback) {
+			return fmt.Errorf("%s requires HTTPS (loopback HTTP allowed only in development/test)", name)
+		}
+	}
+	if gc.EssentialsMonthlyCap < 0 || gc.EssentialsDailyCap < 0 || gc.ProMonthlyCap < 0 || gc.ProDailyCap < 0 || gc.AggregateMonthlyCap < 0 || gc.AggregateDailyCap < 0 {
+		return fmt.Errorf("Google Context SKU caps must be non-negative")
+	}
+	if gc.MaxToolsPerPrompt < 1 || gc.MaxToolsPerPrompt > 10 {
+		return fmt.Errorf("C4ISR_GOOGLE_MAX_TOOLS_PER_PROMPT must be between 1 and 10")
+	}
+	provider := strings.ToLower(strings.TrimSpace(gc.CopilotLLMProvider))
+	switch provider {
+	case "", "deterministic":
+	case "openai_compatible", "gemini", "anthropic":
+		if !gc.CopilotLLMZeroRetention {
+			return fmt.Errorf("C4ISR_COPILOT_LLM_ZERO_RETENTION_ATTESTED=true is required when using external LLM provider %q with Google Maps grounding", provider)
+		}
+		if strings.TrimSpace(gc.CopilotLLMAPIKey) == "" {
+			return fmt.Errorf("C4ISR_COPILOT_LLM_API_KEY is required for external LLM provider %q", provider)
+		}
+	default:
+		return fmt.Errorf("C4ISR_COPILOT_LLM_PROVIDER must be deterministic, openai_compatible, gemini, or anthropic")
 	}
 	return nil
 }

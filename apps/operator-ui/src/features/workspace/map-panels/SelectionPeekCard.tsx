@@ -26,6 +26,7 @@ interface SelectionPeekCardProps {
   onClearReferenceDrawing: () => void
   onProbeHere?: (lng: number, lat: number) => void
   onOpenAoiCutout?: () => void
+  onOpenPlaceIntel?: (feature: Feature) => void
 }
 
 function geometryCenter(geometry?: Geometry | null): [number, number] | null {
@@ -91,6 +92,7 @@ export function SelectionPeekCard({
   onClearReferenceDrawing,
   onProbeHere,
   onOpenAoiCutout,
+  onOpenPlaceIntel,
 }: SelectionPeekCardProps) {
   const record = selected[0]
 
@@ -269,6 +271,11 @@ export function SelectionPeekCard({
           {onOpenAoiCutout && isPolygonal && (
             <button type="button" className="ux-button" onClick={onOpenAoiCutout}>
               3D Cutout
+            </button>
+          )}
+          {onOpenPlaceIntel && (
+            <button type="button" className="ux-button" onClick={() => onOpenPlaceIntel(record)}>
+              Place Intel
             </button>
           )}
           <button

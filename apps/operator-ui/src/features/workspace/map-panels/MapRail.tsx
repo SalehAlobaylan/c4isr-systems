@@ -159,6 +159,18 @@ export function MapRail({
         <span className="map-rail-label">Bench</span>
       </button>
 
+      <button
+        type="button"
+        className="map-rail-item"
+        aria-label="Hybrid Place Intelligence"
+        aria-pressed={drawerOpen && activePanel === 'place-intel'}
+        onClick={() => onTogglePanel('place-intel', 'Hybrid Place Intelligence')}
+        title="Open GIS POI analytics, $0 Place ID resolution, Area Score, and feature-flagged Google Agent Tools sidecar"
+      >
+        <InfoIcon className="size-4" />
+        <span className="map-rail-label">Places</span>
+      </button>
+
       <div className="map-rail-divider" aria-hidden="true" />
 
       {/* Analysis & Workbenches */}

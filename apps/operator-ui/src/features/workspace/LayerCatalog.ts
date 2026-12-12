@@ -17,3 +17,37 @@ export const previewLayers: Record<SceneLayer, PreviewLayer> = {
 export type AtlasLayer='earthquakes'|'thermal'|'weather'|'bulletins'|'aircraft'|'vessels'|'imagery'|'coverage'|'findings'
 export const layerInfo:Record<AtlasLayer,{name:string;glyph:string;token:string;permission:string; renderer: 'atlas'; geometry: string; time: string}>={
  earthquakes:{name:'Earthquake reports',glyph:'◆',token:'--emad-map-severity-medium',permission:'observations.read',renderer:'atlas',geometry:'points',time:'event time'},thermal:{name:'Thermal detections',glyph:'▲',token:'--emad-map-severity-high',permission:'observations.read',renderer:'atlas',geometry:'points',time:'observation time'},weather:{name:'Weather stations',glyph:'●',token:'--emad-signal-teal',permission:'sources.read',renderer:'atlas',geometry:'points',time:'observation time'},bulletins:{name:'Official bulletins',glyph:'▣',token:'--emad-link',permission:'sources.read',renderer:'atlas',geometry:'points and areas',time:'publication time'},aircraft:{name:'Aircraft',glyph:'✈',token:'--emad-map-entity-track',permission:'tracks.read',renderer:'atlas',geometry:'points and lines',time:'observation time'},vessels:{name:'Vessels',glyph:'⛵',token:'--emad-map-entity-asset',permission:'tracks.read',renderer:'atlas',geometry:'points and lines',time:'observation time'},imagery:{name:'Retained imagery',glyph:'▧',token:'--emad-signal-teal',permission:'sources.read',renderer:'atlas',geometry:'areas',time:'acquisition time'},coverage:{name:'Source query areas',glyph:'▱',token:'--emad-text-secondary',permission:'sources.read',renderer:'atlas',geometry:'areas',time:'coverage window'},findings:{name:'Derived findings',glyph:'▨',token:'--emad-map-severity-medium',permission:'assessments.read',renderer:'atlas',geometry:'points and areas',time:'evidence time'}}
+
+export interface OpenPlaceLayerDefinition {
+  id: 'open_places_overture' | 'open_places_foursquare' | 'area_composite_indices'
+  name: string
+  license: string
+  geometry: 'points' | 'polygons'
+  featureFlag?: 'C4ISR_GOOGLE_COMPOSITE_MAP_OVERLAY'
+  explanation: string
+}
+
+export const openPlacesLayerDefinitions: OpenPlaceLayerDefinition[] = [
+  {
+    id: 'open_places_overture',
+    name: 'Overture Maps Places (Layer 1)',
+    license: 'CDLA-Permissive-2.0 / Apache-2.0 / CC0-1.0',
+    geometry: 'points',
+    explanation: 'Permanently owned open POI reference features normalized for MapLibre display and offline EMAD releases.',
+  },
+  {
+    id: 'open_places_foursquare',
+    name: 'Foursquare OS Places (Layer 1)',
+    license: 'Apache-2.0',
+    geometry: 'points',
+    explanation: 'Permanently owned Apache-2.0 POI dataset normalized for PostGIS spatial joins and offline EMAD releases.',
+  },
+  {
+    id: 'area_composite_indices',
+    name: 'Area Composite Activity Index (Customer Value)',
+    license: 'EMAD Derived Composite (raw counts purged <=30d)',
+    geometry: 'polygons',
+    featureFlag: 'C4ISR_GOOGLE_COMPOSITE_MAP_OVERLAY',
+    explanation: 'Non-reversible multi-source activity score (>=55% open GIS weight); MapLibre choropleth gated off by default.',
+  },
+]
