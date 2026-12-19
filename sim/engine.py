@@ -183,6 +183,9 @@ def _choose_engagement(
                 )
                 continue
 
+            int_dir = p_int - launch_pos
+            int_dir_norm = float(np.linalg.norm(int_dir))
+            est_int_vel = (int_dir / max(int_dir_norm, 1e-6)) * site.speed_mps
             preview = simulate_shrapnel_cloud(
                 p_int,
                 plan_est.vel_enu,
@@ -190,6 +193,7 @@ def _choose_engagement(
                 env,
                 atm,
                 seed=spec.seed + 7001 + k,
+                interceptor_vel=est_int_vel,
                 fragment_count_override=spec.safe_window_preview_fragments,
                 record_trails=False,
                 protected_center=protected_center,
@@ -432,14 +436,25 @@ def run_simulation(
     visible_los_truth = [r for r in radar_scan["losTruth"] if float(r["sampleS"]) <= end_t_s + 1e-6]
 
     # Compute Evaluation Metrics (comparing EXERCISE_OBSERVATION vs sealed EXERCISE_TRUTH)
-    threat_by_t = {round(ts.t_s, 3): ts for ts in threat_samples}
+    # Linearly interpolate true threat position at exact observation delivery time e.t_s
+    active_ts = [ts for ts in threat_samples if ts.active]
+    active_times = [ts.t_s for ts in active_ts]
     track_errors_m = []
     for e in track_estimates:
-        if e.sample_s > end_t_s + 1e-6:
+        if e.sample_s > end_t_s + 1e-6 or not active_ts:
             continue
-        ts_match = threat_by_t.get(round(e.t_s, 1))
-        if ts_match is not None and ts_match.active:
-            track_errors_m.append(float(np.linalg.norm(e.pos_enu - ts_match.pos)))
+        if e.t_s < active_times[0] - 1e-6 or e.t_s > active_times[-1] + 1e-6:
+            continue
+        hi = int(np.searchsorted(active_times, e.t_s, side="left"))
+        if hi == 0:
+            true_pos = active_ts[0].pos
+        elif hi >= len(active_ts):
+            true_pos = active_ts[-1].pos
+        else:
+            t0, t1 = active_times[hi - 1], active_times[hi]
+            frac = (e.t_s - t0) / max(t1 - t0, 1e-9)
+            true_pos = (1.0 - frac) * active_ts[hi - 1].pos + frac * active_ts[hi].pos
+        track_errors_m.append(float(np.linalg.norm(e.pos_enu - true_pos)))
 
     n_scans = len(visible_los_truth)
     n_los_clear = sum(1 for r in visible_los_truth if r["losClear"])

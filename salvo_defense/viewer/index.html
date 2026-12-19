@@ -15,12 +15,14 @@
   </script>
   <style>
     :root {
-      --bg: #071018;
-      --panel: rgba(11, 20, 30, 0.92);
-      --panel-strong: rgba(15, 27, 40, 0.96);
-      --border: rgba(88, 213, 255, 0.24);
-      --border-soft: rgba(255, 255, 255, 0.08);
-      --text: #e8f2f9;
+      --bg: #070e14;
+      --panel: rgba(10, 19, 27, 0.90);
+      --panel-strong: rgba(14, 25, 36, 0.96);
+      --surface-inset: rgba(255, 255, 255, 0.045);
+      --surface-hover: rgba(56, 189, 248, 0.16);
+      --border: rgba(88, 213, 255, 0.22);
+      --border-soft: rgba(255, 255, 255, 0.09);
+      --text: #e9f3fa;
       --muted: #8ea6b8;
       --cyan: #38bdf8;
       --green: #34d399;
@@ -28,31 +30,49 @@
       --red: #f87171;
       --violet: #c084fc;
       --magenta: #f472b6;
+      --font-sans: "IBM Plex Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+      --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    html, body { height: 100%; width: 100%; overflow: hidden; background: var(--bg); color: var(--text); font-family: "Segoe UI", system-ui, -apple-system, sans-serif; }
+    html, body {
+      height: 100%; width: 100%; overflow: hidden;
+      background: var(--bg); color: var(--text);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+    }
     #viewport { position: fixed; inset: 0; }
     body.hud-hidden .hud-panel { opacity: 0; pointer-events: none; transform: translateY(6px); }
-    #hud-restore-pill { position: fixed; top: 14px; left: 50%; transform: translateX(-50%); z-index: 35; display: none; background: var(--panel-strong); border: 1px solid var(--cyan); color: #fff; border-radius: 99px; padding: 6px 14px; font-size: 12px; cursor: pointer; }
+    :focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
+    #hud-restore-pill { position: fixed; top: 14px; left: 50%; transform: translateX(-50%); z-index: 35; display: none; background: var(--panel-strong); border: 1px solid var(--cyan); color: #fff; border-radius: 99px; padding: 6px 14px; font-size: 12px; font-weight: 500; cursor: pointer; box-shadow: 0 8px 24px rgba(0,0,0,0.45); }
     body.hud-hidden #hud-restore-pill { display: inline-flex; align-items: center; gap: 6px; }
 
-    #loading-overlay { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; background: radial-gradient(circle at 50% 40%, #112233 0%, #071018 70%); }
+    #loading-overlay { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; background: radial-gradient(circle at 50% 40%, #112233 0%, #070e14 70%); }
     #loading-overlay.hidden { display: none; }
     .loading-card { width: min(460px, 92vw); background: var(--panel-strong); border: 1px solid var(--border); border-radius: 12px; padding: 22px 24px; box-shadow: 0 20px 60px rgba(0,0,0,0.65); }
     .loading-card h1 { font-size: 16px; margin-bottom: 6px; color: #fff; }
-    .loading-stage { font-size: 12px; color: var(--cyan); margin: 10px 0 14px; font-family: ui-monospace, Consolas, monospace; }
+    .loading-stage { font-size: 12px; color: var(--cyan); margin: 10px 0 14px; font-family: var(--font-mono); }
     .progress-bar { height: 5px; width: 100%; border-radius: 99px; background: rgba(255,255,255,0.1); overflow: hidden; }
     .progress-fill { height: 100%; width: 35%; background: linear-gradient(90deg, var(--cyan), var(--green)); border-radius: 99px; animation: pulseSlide 1.4s ease-in-out infinite; }
     @keyframes pulseSlide { 0% { transform: translateX(-100%); } 100% { transform: translateX(320%); } }
 
-    .panel { position: fixed; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; backdrop-filter: blur(10px); padding: 10px 12px; font-size: 12px; line-height: 1.4; box-shadow: 0 12px 32px rgba(0,0,0,0.5); transition: opacity 0.2s, transform 0.2s; user-select: none; }
+    .panel {
+      position: fixed; background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+      backdrop-filter: blur(12px); padding: 10px 12px; font-size: 12px; line-height: 1.4;
+      box-shadow: 0 12px 32px rgba(0,0,0,0.52); transition: opacity 0.18s ease, transform 0.18s ease;
+      user-select: none; scrollbar-width: thin; scrollbar-color: rgba(142,166,184,0.35) transparent;
+    }
+    .panel::-webkit-scrollbar { width: 5px; }
+    .panel::-webkit-scrollbar-track { background: transparent; }
+    .panel::-webkit-scrollbar-thumb { background: rgba(142,166,184,0.32); border-radius: 99px; }
     .panel.collapsed .panel-body { display: none; }
     .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
     .panel.collapsed .panel-head { margin-bottom: 0; }
-    .panel h1 { font-size: 13.5px; font-weight: 650; color: #fff; }
-    .panel h2 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--cyan); margin: 0; }
-    .subhead { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--cyan); margin: 9px 0 5px; display: flex; align-items: center; justify-content: space-between; }
-    .collapse-btn { background: rgba(255,255,255,0.06); color: var(--muted); border: 1px solid var(--border-soft); border-radius: 5px; width: 22px; height: 22px; font-size: 11px; cursor: pointer; }
+    .panel h1 { font-size: 13px; font-weight: 600; color: #fff; }
+    .panel h2 { font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--cyan); margin: 0; }
+    .subhead { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--cyan); margin: 9px 0 5px; display: flex; align-items: center; justify-content: space-between; }
+    .collapse-btn { background: var(--surface-inset); color: var(--muted); border: 1px solid var(--border-soft); border-radius: 5px; width: 22px; height: 22px; font-size: 11px; cursor: pointer; }
+    .collapse-btn:hover { color: #fff; border-color: var(--cyan); background: var(--surface-hover); }
+    .kpi .v, .mag-meta, .track-row, .event-log, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 
     #left-rail { position: fixed; top: 12px; left: 12px; bottom: 92px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; z-index: 12; pointer-events: none; max-width: calc(100vw - 24px); }
     #left-rail > .panel { position: static; pointer-events: auto; }

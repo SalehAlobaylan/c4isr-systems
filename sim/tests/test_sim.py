@@ -304,6 +304,45 @@ class TestEndToEndAndReplayServer(unittest.TestCase):
             self.assertIsNotNone(replay_doc.get("sourceDraft"))
             self.assertEqual(replay_doc["sourceDraft"]["environmentId"], "owned-fixture-v1")
 
+    def test_continuous_cpa_intercept_and_interpolated_track_error(self) -> None:
+        from sim.contracts import InterceptorSiteConfig
+        from sim.physics import TrajectorySample, simulate_interceptor_pursuit
+
+        env = EnvironmentModel(FIXTURE_ZIP, expected_manifest_sha256=FIXTURE_MANIFEST_SHA)
+        # Fast crossing threat passing within 10m of interceptor between 0.25s steps
+        site = InterceptorSiteConfig(
+            id="bat-test",
+            position_enu=(0.0, 0.0, 0.0),
+            speed_mps=400.0,
+            max_accel_mps2=200.0,
+            proximity_fuze_m=15.0,
+        )
+        g0 = env.height_at(0.0, 0.0, fallback=env.up_median)
+        threat_samples = [
+            TrajectorySample(
+                t_s=round(i * 0.25, 3),
+                pos=np.array([0.0, 1000.0 - i * 0.25 * 200.0, g0 + 200.0], dtype=np.float64),
+                vel=np.array([0.0, -200.0, 0.0], dtype=np.float64),
+                active=True,
+            )
+            for i in range(25)
+        ]
+        res = simulate_interceptor_pursuit(site, env, threat_samples, launch_time_s=0.0, dt_s=0.25)
+        self.assertTrue(res["intercepted"])
+        self.assertLessEqual(res["missDistanceM"], site.proximity_fuze_m)
+        self.assertIsNotNone(res["interceptTimeS"])
+        self.assertGreater(res["interceptTimeS"], 0.0)
+
+        # Verify meanTrackErrorM is computed via interpolation even when dt_s != 0.1
+        raw_spec = json.loads(FIXTURE_SCENARIO.read_text(encoding="utf-8"))
+        raw_spec["dtS"] = 0.15
+        spec = ScenarioSpec.from_dict(raw_spec)
+        run = run_simulation(spec, base_dir=FIXTURE_SCENARIO.parent)
+        mean_err = run["evaluation"]["sensing"]["meanTrackErrorM"]
+        self.assertIsNotNone(mean_err)
+        self.assertGreaterEqual(mean_err, 0.0)
+        self.assertLess(mean_err, 150.0)
+
 
 if __name__ == "__main__":
     unittest.main()

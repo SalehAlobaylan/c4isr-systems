@@ -168,6 +168,105 @@ class TestSalvoDefense(unittest.TestCase):
         self.assertEqual(st_stop, 200)
         self.assertTrue(json.loads(raw_stop)["stopped"])
 
+    def test_fusion_simultaneous_and_out_of_order_sensors(self) -> None:
+        import numpy as np
+        from sim.environment import EnvironmentModel
+        from salvo_defense.fusion import MultiTrackFusionEngine, SensorDetection
+
+        repo_root = Path(__file__).resolve().parents[2]
+        env = EnvironmentModel(repo_root / "testdata" / "geospatial" / "owned-fixture-v1" / "prepared.zip")
+        eng = MultiTrackFusionEngine(env, gate_m=120.0)
+        g0 = env.height_at(0.0, 0.0, fallback=env.up_median)
+        # First detection creates 1-hit track
+        eng.ingest(1.0, [SensorDetection(sensor_id="r1", sensor_type="radar", sample_s=1.0, deliver_s=1.0, pos_enu=np.array([0.0, 0.0, g0 + 200.0]))])
+        self.assertEqual(len(eng.tracks), 1)
+        trk = next(iter(eng.tracks.values()))
+        # Second detection at 150m (> gate_m=120m, < 1.55*120=186m) must associate via expanded 1-hit gate
+        eng.ingest(2.0, [SensorDetection(sensor_id="r1", sensor_type="radar", sample_s=2.0, deliver_s=2.0, pos_enu=np.array([150.0, 0.0, g0 + 200.0]))])
+        self.assertEqual(len(eng.tracks), 1)
+        vx_after_two = float(trk.vel[0])
+        self.assertGreater(vx_after_two, 80.0)
+        self.assertLess(vx_after_two, 200.0)
+
+        # Simultaneous detection from a second sensor (same t_s=2.0) must not explode velocity
+        eng.ingest(2.0, [SensorDetection(sensor_id="eo1", sensor_type="eo_ir", sample_s=2.0, deliver_s=2.0, pos_enu=np.array([154.0, 2.0, g0 + 200.0]))])
+        self.assertEqual(len(eng.tracks), 1)
+        self.assertAlmostEqual(float(trk.vel[0]), vx_after_two, delta=15.0)
+        self.assertAlmostEqual(trk.last_update_s, 2.0, places=3)
+
+        # Out-of-order delayed acoustic detection (t_s=1.4 < last_update_s=2.0) must not regress last_update_s or flip velocity
+        eng.ingest(1.4, [SensorDetection(sensor_id="ac1", sensor_type="acoustic", sample_s=1.4, deliver_s=2.0, pos_enu=np.array([60.0, 0.0, g0 + 200.0]))])
+        self.assertAlmostEqual(trk.last_update_s, 2.0, places=3)
+        self.assertGreater(float(trk.vel[0]), 60.0)
+
+    def test_ai_policy_dict_weights_prioritize_track_and_operator_cop_launches(self) -> None:
+        from sim_core.truth_filter import filter_salvo_replay
+
+        # Start live session and switch to ai_policy (uses dict model returned by load_ai_wta_model)
+        st, _, raw = self.router.resolve(
+            "/api/sessions",
+            method="POST",
+            body=json.dumps({
+                "environmentId": "owned-fixture-v1",
+                "presetId": "mixed_urban_raid",
+                "policy": "ai_policy",
+                "seed": 42,
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st, 201)
+        snap = json.loads(raw)
+        sid = snap["sessionId"]
+
+        # Step until tracks appear under ai_policy (verifies no AttributeError on dict weights)
+        st_step, _, raw_step = self.router.resolve(
+            f"/api/sessions/{sid}/step",
+            method="POST",
+            body=json.dumps({"ticks": 30}).encode("utf-8"),
+        )
+        self.assertEqual(st_step, 200)
+        s2 = json.loads(raw_step)
+        self.assertEqual(s2["policy"], "ai_policy")
+        tracks = s2["observation"]["tracks"]
+        self.assertGreater(len(tracks), 0)
+
+        # Toggle PRIORITIZE_TRACK on and off
+        tid = tracks[0]["trackId"]
+        st_p1, _, raw_p1 = self.router.resolve(
+            f"/api/sessions/{sid}/commands",
+            method="POST",
+            body=json.dumps({"kind": "PRIORITIZE_TRACK", "payload": {"trackId": tid}}).encode("utf-8"),
+        )
+        self.assertEqual(st_p1, 202)
+        self.assertIn(tid, json.loads(raw_p1).get("priorityTracks", []))
+
+        st_p2, _, raw_p2 = self.router.resolve(
+            f"/api/sessions/{sid}/commands",
+            method="POST",
+            body=json.dumps({"kind": "PRIORITIZE_TRACK", "payload": {"trackId": tid, "enabled": False}}).encode("utf-8"),
+        )
+        self.assertEqual(st_p2, 202)
+        self.assertNotIn(tid, json.loads(raw_p2).get("priorityTracks", []))
+
+        self.router.resolve(f"/api/sessions/{sid}/stop", method="POST")
+
+        # Verify Operator COP replay filter retains own-force launch events while stripping sealed truth
+        sample_replay = {
+            "runs": {
+                "combinatorial_wta": {
+                    "truthThreats": [{"id": "th-1"}],
+                    "events": [
+                        {"tS": 3.0, "kind": "launch", "batteryId": "bat-1", "trackId": "TRK-001", "threatId": "th-1"},
+                        {"tS": 6.0, "kind": "intercept_hit", "batteryId": "bat-1", "threatId": "th-1"},
+                    ],
+                }
+            }
+        }
+        filtered = filter_salvo_replay(sample_replay, view="operator")
+        evs = filtered["runs"]["combinatorial_wta"]["events"]
+        self.assertEqual(len(evs), 1)
+        self.assertEqual(evs[0]["kind"], "launch")
+        self.assertNotIn("threatId", evs[0])
+
 
 if __name__ == "__main__":
     unittest.main()

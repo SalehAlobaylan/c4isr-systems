@@ -397,13 +397,15 @@ def choose_assignments(
     atm: AtmosphereModel,
     policy: str = "combinatorial_wta",
     surrogate: Any = None,
-    ai_weights: np.ndarray | None = None,
+    ai_weights: np.ndarray | dict[str, Any] | None = None,
+    priority_tracks: list[str] | set[str] | None = None,
 ) -> list[FireOrder]:
     """Select observation-only fire orders for the current simulation tick."""
     ready_batts = [b for b in batteries if b.is_ready(t_s)]
     if not ready_batts or not tracks:
         return []
 
+    prio_set = set(priority_tracks) if priority_tracks else set()
     orders: list[FireOrder] = []
 
     if policy == "greedy_earliest":
@@ -412,7 +414,7 @@ def choose_assignments(
         assigned_tracks: set[str] = set()
         # Sort batteries by max range descending (longest-range Tier-1 SAM sees target first!)
         for batt in sorted(ready_batts, key=lambda b: float(b.resolved["maxRangeM"]), reverse=True):
-            for trk in sorted(tracks, key=lambda tr: tr.first_seen_s):
+            for trk in sorted(tracks, key=lambda tr: (0 if tr.track_id in prio_set else 1, tr.first_seen_s)):
                 if trk.hits < 2 or trk.track_id in assigned_tracks:
                     continue
                 if trk.iff_cooperative or trk.class_probs.get("civilian_airliner", 0.0) > 0.70:
@@ -454,7 +456,9 @@ def choose_assignments(
 
     ai_model = None
     if policy == "ai_policy":
-        if ai_weights is not None:
+        if isinstance(ai_weights, dict) and "weights" in ai_weights:
+            ai_model = ai_weights
+        elif ai_weights is not None:
             ai_model = {"weights": ai_weights, "bias": 0.0, "threshold": 0.55}
         else:
             ai_model = load_ai_wta_model()
@@ -466,8 +470,9 @@ def choose_assignments(
     for ti, trk in enumerate(cand_tracks):
         tti_s, _ = estimate_tti_s(trk, assets, t_s)
         eng_cnt = engaged_track_counts.get(trk.track_id, 0)
-        # Strict decoy rejection when EO/IR + radar confirm decoy
-        if trk.class_probs.get("decoy", 0.0) > 0.58 and tti_s > 8.0:
+        is_prioritized = trk.track_id in prio_set
+        # Strict decoy rejection when EO/IR + radar confirm decoy (unless explicitly operator-prioritized)
+        if not is_prioritized and trk.class_probs.get("decoy", 0.0) > 0.58 and tti_s > 8.0:
             continue
         for bi, batt in enumerate(ready_batts):
             pred = predict_intercept(trk, batt, t_s)
@@ -487,6 +492,8 @@ def choose_assignments(
                 sc = _score_ai_model(feats, ai_model)
             else:
                 sc = float(np.dot(feats, COMBINATORIAL_WEIGHTS))
+            if is_prioritized and eng_cnt == 0:
+                sc += 3.0
             scores[bi, ti] = sc
             meta[(bi, ti)] = (t_int, p_int, pk, d_risk, air["warningLevel"])
 

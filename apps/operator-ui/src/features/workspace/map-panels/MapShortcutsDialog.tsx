@@ -1,5 +1,4 @@
-import { useEffect, useRef } from 'react'
-import { XIcon } from '@/components/icons'
+import { Dialog } from '@/components/ui/dialog'
 
 interface MapShortcutsDialogProps {
   open: boolean
@@ -17,7 +16,7 @@ const SHORTCUT_GROUPS: Array<{ title: string; items: Array<[string, string]> }> 
     ],
   },
   {
-    title: 'Map Panels & Workbenches',
+    title: 'Intel Panels & Workbenches',
     items: [
       ['L', 'Toggle Map Layers & Basemap'],
       ['R or B', 'Toggle Scoped Records & Data Radar'],
@@ -34,6 +33,7 @@ const SHORTCUT_GROUPS: Array<{ title: string; items: Array<[string, string]> }> 
       ['E', 'Toggle Iso-Exposure Probe (click map to pin/unpin)'],
       ['O', 'Toggle Outage Rerouting & C2 corridor graph'],
       ['G', 'Toggle 3D Globe / flat Mercator projection'],
+      ['Intel | Sim rail', 'Switch the left rail between live Intel and synthetic Simulation panels'],
     ],
   },
   {
@@ -46,67 +46,33 @@ const SHORTCUT_GROUPS: Array<{ title: string; items: Array<[string, string]> }> 
 ]
 
 export function MapShortcutsDialog({ open, onClose }: MapShortcutsDialogProps) {
-  const closeRef = useRef<HTMLButtonElement>(null)
-
-  useEffect(() => {
-    if (!open) return
-    closeRef.current?.focus()
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        onClose()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [open, onClose])
-
-  if (!open) return null
-
   return (
-    <div className="map-shortcuts-backdrop" onClick={onClose}>
-      <div
-        className="map-shortcuts-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Map keyboard shortcuts"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <header className="map-shortcuts-head">
-          <div>
-            <h2>Map keyboard shortcuts</h2>
-            <p>Shortcuts pause automatically while typing in inputs or dialogs.</p>
-          </div>
-          <button
-            ref={closeRef}
-            type="button"
-            className="map-drawer-iconbtn"
-            aria-label="Close keyboard shortcuts"
-            onClick={onClose}
-          >
-            <XIcon className="size-4" />
-          </button>
-        </header>
-
-        <div className="map-shortcuts-body">
-          {SHORTCUT_GROUPS.map((group) => (
-            <section key={group.title} className="map-shortcuts-group">
-              <h3>{group.title}</h3>
-              <dl>
-                {group.items.map(([keyCombo, desc]) => (
-                  <div key={keyCombo} className="map-shortcuts-row">
-                    <dt>
-                      <kbd>{keyCombo}</kbd>
-                    </dt>
-                    <dd>{desc}</dd>
-                  </div>
-                ))}
-              </dl>
-            </section>
-          ))}
-        </div>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) onClose()
+      }}
+      title="Map keyboard shortcuts"
+      description="Shortcuts pause automatically while typing in inputs or dialogs."
+      wide
+    >
+      <div className="map-shortcuts-body !p-0">
+        {SHORTCUT_GROUPS.map((group) => (
+          <section key={group.title} className="map-shortcuts-group">
+            <h3>{group.title}</h3>
+            <dl>
+              {group.items.map(([keyCombo, desc]) => (
+                <div key={keyCombo} className="map-shortcuts-row">
+                  <dt>
+                    <kbd>{keyCombo}</kbd>
+                  </dt>
+                  <dd>{desc}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+        ))}
       </div>
-    </div>
+    </Dialog>
   )
 }

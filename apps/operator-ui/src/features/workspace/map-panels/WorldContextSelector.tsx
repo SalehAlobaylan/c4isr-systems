@@ -21,13 +21,35 @@ interface WorldContextSelectorProps {
   onNotice?: (message: string) => void
   allowLiveLvc?: boolean
   sectionNumber?: string
+  collapsible?: boolean
 }
 
 const BADGE_STYLE: Record<string, string> = {
-  OBSERVED: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40',
-  DERIVED: 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/40',
-  SYNTHETIC: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/40',
-  NONE: 'bg-slate-500/10 text-slate-600 dark:text-slate-400 border-slate-400/30',
+  OBSERVED: 'sim-badge--observed',
+  DERIVED: 'sim-badge--derived',
+  SYNTHETIC: 'sim-badge--synthetic',
+  NONE: 'sim-badge--none',
+}
+
+function isValidIsoTimestamp(raw?: string): boolean {
+  if (!raw || !raw.trim()) return true
+  const t = Date.parse(raw.trim())
+  return Number.isFinite(t)
+}
+
+function isoToUtcLocalInput(raw?: string): string {
+  if (!raw) return ''
+  const d = new Date(raw)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toISOString().slice(0, 16)
+}
+
+function utcLocalInputToIso(raw: string): string | undefined {
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+  const iso = trimmed.length === 16 ? `${trimmed}:00Z` : trimmed.endsWith('Z') ? trimmed : `${trimmed}Z`
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? undefined : d.toISOString()
 }
 
 export function WorldContextSelector({
@@ -39,6 +61,7 @@ export function WorldContextSelector({
   onNotice,
   allowLiveLvc = false,
   sectionNumber,
+  collapsible = false,
 }: WorldContextSelectorProps) {
   const analyst = useAnalystScope()
   const [preview, setPreview] = useState<WorldContextPreviewResponse | null>(null)
@@ -46,6 +69,11 @@ export function WorldContextSelector({
   const [loading, setLoading] = useState(false)
   const [pinning, setPinning] = useState(false)
   const [error, setError] = useState('')
+  const [expanded, setExpanded] = useState(() => !collapsible || value.mode !== 'synthetic_baseline')
+
+  useEffect(() => {
+    if (value.mode !== 'synthetic_baseline') setExpanded(true)
+  }, [value.mode])
 
   const isValidIso = (s?: string) => !s || !Number.isNaN(Date.parse(s))
 
@@ -177,46 +205,79 @@ export function WorldContextSelector({
   }
 
   const modes: { id: WorldContextMode; label: string; hint: string }[] = [
-    { id: 'synthetic_baseline', label: 'Synthetic', hint: 'Offline deterministic Saudi corridors & ERA5' },
-    { id: 'frozen_snapshot', label: 'Frozen Live', hint: 'Freeze current PUBLIC_EVIDENCE tracks, METAR & hazards' },
+    { id: 'synthetic_baseline', label: 'Synthetic', hint: 'Offline deterministic corridors and wind profile' },
+    { id: 'frozen_snapshot', label: 'Frozen Live', hint: 'Freeze current live air/maritime traffic, weather, and hazards' },
     ...(allowLiveLvc
-      ? [{ id: 'live_lvc_stream' as WorldContextMode, label: 'Live LVC', hint: 'Stream live OpenSky/AIS/METAR updates into active session' }]
+      ? [{ id: 'live_lvc_stream' as WorldContextMode, label: 'Live LVC', hint: 'Stream live OpenSky, AIS, and METAR updates into this session' }]
       : []),
-    { id: 'historical_time_machine', label: 'Historical', hint: 'Replay archived PostGIS known_at / effective_at window' },
+    { id: 'historical_time_machine', label: 'Historical', hint: 'Replay an archived time window from recorded data' },
   ]
+
+  const fromInvalid = value.mode === 'historical_time_machine' && !isValidIsoTimestamp(value.windowFrom)
+  const toInvalid = value.mode === 'historical_time_machine' && !isValidIsoTimestamp(value.windowTo)
+  const asOfInvalid = value.mode === 'historical_time_machine' && value.temporalLens === 'known_at' && !isValidIsoTimestamp(value.asOf)
+
+  const activeModeLabel = modes.find((m) => m.id === value.mode)?.label ?? 'Synthetic'
 
   return (
     <div className="map-card">
       <div className="map-panel-section-head">
-        <h3>{sectionNumber ? `${sectionNumber} ` : ''}Real-World Data Bridge (LVC)</h3>
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            className="ux-button"
-            onClick={handleSyncFromMapScope}
-            title="Copy active 2D Map temporal scope (Monitoring or Historical known_at) into this simulation"
-          >
-            Sync Map Scope
-          </button>
-          <button
-            type="button"
-            className="ux-button"
-            onClick={() => void runPreview(value)}
-            disabled={loading}
-            title="Refresh real-world data preview"
-          >
-            <RefreshIcon className="size-3.5" />
-          </button>
+        <div className="flex items-center gap-1.5 min-w-0">
+          <h3>{sectionNumber ? `${sectionNumber} ` : ''}Real-World Data Bridge</h3>
+          {collapsible && !expanded && (
+            <span className="sim-badge sim-badge--synthetic">{activeModeLabel}</span>
+          )}
+        </div>
+        <div className="sim-inline-actions">
+          {expanded && (
+            <>
+              <button
+                type="button"
+                className="ux-button sim-action-btn"
+                onClick={handleSyncFromMapScope}
+                title="Copy the active 2D map time scope into this simulation"
+              >
+                Sync Scope
+              </button>
+              <button
+                type="button"
+                className="ux-button sim-icon-btn"
+                onClick={() => void runPreview(value)}
+                disabled={loading}
+                aria-label="Refresh real-world data preview"
+                title="Refresh real-world data preview"
+              >
+                <RefreshIcon className="size-3.5" />
+              </button>
+            </>
+          )}
+          {collapsible && (
+            <button
+              type="button"
+              className="ux-button sim-action-btn"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((v) => !v)}
+            >
+              {expanded ? 'Hide' : 'Configure'}
+            </button>
+          )}
         </div>
       </div>
 
+      {!expanded ? (
+        <p className="ux-muted text-[11px]">
+          Offline deterministic corridors &amp; ERA5 wind profile. Click <strong>Configure</strong> to bridge live OpenSky/AIS, METAR, or historical windows.
+        </p>
+      ) : (
+        <>
       {/* Mode Pills */}
-      <div className="grid grid-cols-2 gap-1">
+      <div className="grid grid-cols-3 gap-1">
         {modes.map((m) => (
           <button
             key={m.id}
             type="button"
-            className="ux-button text-xs"
+            className="ux-button sim-action-btn"
+            aria-pressed={value.mode === m.id}
             data-primary={value.mode === m.id ? 'true' : undefined}
             title={m.hint}
             onClick={() => setMode(m.id)}
@@ -257,9 +318,9 @@ export function WorldContextSelector({
           </div>
 
           {value.mode === 'historical_time_machine' && (
-            <div className="grid grid-cols-2 gap-1.5 rounded border border-slate-300/60 p-1.5">
+            <div className="grid grid-cols-2 gap-1.5 rounded border border-edge p-2">
               <label className="block col-span-2">
-                <span className="text-[11px]">Temporal Lens</span>
+                <span className="text-[11px]">Replay Perspective</span>
                 <select
                   className="atlas-field"
                   value={value.temporalLens}
@@ -267,18 +328,18 @@ export function WorldContextSelector({
                     onChange({ ...value, temporalLens: e.target.value as WorldTemporalLens, snapshotId: undefined })
                   }
                 >
-                  <option value="known_at">known_at (Operator Knowledge Cutoff)</option>
-                  <option value="effective_at">effective_at (Retrospective Ground Record)</option>
-                  <option value="latest">latest (Latest Revisions in Window)</option>
+                  <option value="known_at">Knowledge Cutoff (as known to operator)</option>
+                  <option value="effective_at">Ground Record (retrospective truth)</option>
+                  <option value="latest">Latest Revisions in Window</option>
                 </select>
               </label>
               <div className="col-span-2 flex items-center gap-1 pt-0.5">
-                <span className="text-[10px] ux-muted">Quick window:</span>
+                <span className="text-[11px] ux-muted">Quick window:</span>
                 {([1, 6, 24] as const).map((hrs) => (
                   <button
                     key={hrs}
                     type="button"
-                    className="ux-button px-1.5 py-0.5 text-[10px]"
+                    className="ux-button sim-action-btn"
                     onClick={() => {
                       const now = new Date()
                       const from = new Date(now.getTime() - hrs * 3600 * 1000)
@@ -295,35 +356,48 @@ export function WorldContextSelector({
                   </button>
                 ))}
               </div>
-              <label className="block">
-                <span className="text-[11px]">From (UTC ISO)</span>
+              <label className="block col-span-2">
+                <span className="text-[11px]">From (UTC)</span>
                 <input
-                  type="text"
-                  className="atlas-field font-mono text-[10px]"
-                  value={value.windowFrom ?? ''}
-                  onChange={(e) => onChange({ ...value, windowFrom: e.target.value, snapshotId: undefined })}
+                  type="datetime-local"
+                  className="atlas-field font-mono text-[11px]"
+                  aria-invalid={fromInvalid || undefined}
+                  value={isoToUtcLocalInput(value.windowFrom)}
+                  onChange={(e) =>
+                    onChange({ ...value, windowFrom: utcLocalInputToIso(e.target.value), snapshotId: undefined })
+                  }
                 />
               </label>
-              <label className="block">
-                <span className="text-[11px]">To (UTC ISO)</span>
+              <label className="block col-span-2">
+                <span className="text-[11px]">To (UTC)</span>
                 <input
-                  type="text"
-                  className="atlas-field font-mono text-[10px]"
-                  value={value.windowTo ?? ''}
-                  onChange={(e) => onChange({ ...value, windowTo: e.target.value, snapshotId: undefined })}
+                  type="datetime-local"
+                  className="atlas-field font-mono text-[11px]"
+                  aria-invalid={toInvalid || undefined}
+                  value={isoToUtcLocalInput(value.windowTo)}
+                  onChange={(e) =>
+                    onChange({ ...value, windowTo: utcLocalInputToIso(e.target.value), snapshotId: undefined })
+                  }
                 />
               </label>
               {value.temporalLens === 'known_at' && (
                 <label className="block col-span-2">
-                  <span className="text-[11px]">Knowledge Cutoff As-Of (UTC ISO)</span>
+                  <span className="text-[11px]">Knowledge Cutoff As-Of (UTC)</span>
                   <input
-                    type="text"
-                    className="atlas-field font-mono text-[10px]"
-                    value={value.asOf ?? ''}
-                    placeholder="Defaults to window To"
-                    onChange={(e) => onChange({ ...value, asOf: e.target.value || undefined, snapshotId: undefined })}
+                    type="datetime-local"
+                    className="atlas-field font-mono text-[11px]"
+                    aria-invalid={asOfInvalid || undefined}
+                    value={isoToUtcLocalInput(value.asOf)}
+                    onChange={(e) =>
+                      onChange({ ...value, asOf: utcLocalInputToIso(e.target.value), snapshotId: undefined })
+                    }
                   />
                 </label>
+              )}
+              {(fromInvalid || toInvalid || asOfInvalid) && (
+                <p role="alert" className="col-span-2 text-[11px] sim-metric-negative">
+                  Select a valid UTC date and time.
+                </p>
               )}
             </div>
           )}
@@ -344,74 +418,76 @@ export function WorldContextSelector({
             {snapshots.length > 0 && (
               <select
                 className="atlas-field flex-1 text-[11px]"
+                aria-label="Pinned real-world snapshot"
                 value={value.snapshotId ?? ''}
                 onChange={(e) => onChange({ ...value, snapshotId: e.target.value || undefined })}
               >
                 <option value="">Live / Fresh Assembly</option>
                 {snapshots.map((s) => (
                   <option key={s.id} value={s.id}>
-                    📌 {s.title} ({s.contentSha256.slice(0, 8)})
+                    {s.title} ({s.contentSha256.slice(0, 8)})
                   </option>
                 ))}
               </select>
             )}
             <button
               type="button"
-              className="ux-button"
+              className="ux-button sim-action-btn"
               onClick={() => void handlePinSnapshot()}
               disabled={pinning || loading}
-              title="Freeze & persist this exact PUBLIC_EVIDENCE slice for reproducible A/B experiments"
+              title="Freeze this real-world data slice for reproducible A/B experiments"
             >
               {pinning ? 'Pinning…' : 'Pin Snapshot'}
             </button>
           </div>
 
           {/* Epistemic Provenance Preview Strip */}
-          {loading && <p className="ux-muted text-[11px]">Querying PUBLIC_EVIDENCE archives…</p>}
-          {error && <p className="text-[11px] text-rose-500">{error}</p>}
+          {loading && <p className="ux-muted text-[11px]">Querying public evidence archives…</p>}
+          {error && <p className="text-[11px] sim-metric-negative" role="alert">{error}</p>}
           {preview && !loading && (
-            <div className="space-y-1 rounded border border-slate-300/60 p-1.5">
+            <div className="space-y-1 rounded border border-edge p-2">
               <div className="flex flex-wrap gap-1">
-                {preview.provenance.badges.map((b) => (
+                {(preview.provenance?.badges ?? []).map((b) => (
                   <span
                     key={b.layer}
-                    className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium ${BADGE_STYLE[b.badge] ?? BADGE_STYLE.NONE}`}
+                    className={`sim-badge ${BADGE_STYLE[b.badge] ?? BADGE_STYLE.NONE}`}
                   >
-                    <span>{b.label.split(' ')[0]}:</span>
+                    <span>{b.label.split(' ')[0]}:</span>&nbsp;
                     <strong>{b.badge}</strong>
-                    {b.layer === 'traffic' && <span>({b.observed ?? 0} obs)</span>}
+                    {b.layer === 'traffic' && <span>&nbsp;({b.observed ?? 0})</span>}
                     {b.layer === 'weather' && b.stations && b.stations.length > 0 && (
-                      <span>({b.stations.slice(0, 2).join(',')})</span>
+                      <span>&nbsp;({b.stations.slice(0, 2).join(',')})</span>
                     )}
-                    {b.layer === 'hazards' && (b.count ?? 0) > 0 && <span>({b.count})</span>}
+                    {b.layer === 'hazards' && (b.count ?? 0) > 0 && <span>&nbsp;({b.count})</span>}
                   </span>
                 ))}
               </div>
-              <div className="text-[10px] font-mono ux-muted">
-                SHA {preview.provenance.contextSha256.slice(0, 12)}
-                {preview.provenance.surfaceWindMps != null ? ` · Wind ${preview.provenance.surfaceWindMps} m/s` : ''}
-                {preview.provenance.visibilityKm != null ? ` · Vis ${preview.provenance.visibilityKm} km` : ''}
-                {preview.provenance.smokePlumeCount > 0 ? ` · ${preview.provenance.smokePlumeCount} smoke` : ''}
+              <div
+                className="text-[11px] font-mono ux-muted"
+                title={preview.provenance?.contextSha256 ? `Snapshot digest: ${preview.provenance.contextSha256}` : undefined}
+              >
+                {preview.provenance?.surfaceWindMps != null ? `Wind ${preview.provenance.surfaceWindMps} m/s` : 'Context synced'}
+                {preview.provenance?.visibilityKm != null ? ` · Vis ${preview.provenance.visibilityKm} km` : ''}
+                {preview.provenance?.smokePlumeCount ? ` · ${preview.provenance.smokePlumeCount} smoke` : ''}
                 {!preview.gatewayConnected ? ' · standalone fallback' : ''}
               </div>
-              {value.enableTraffic && preview.provenance.trafficObservedCount === 0 && (
-                <div className="text-[10px] text-sky-700 dark:text-sky-300">
-                  No observed ADS-B/AIS tracks inside this area right now
+              {value.enableTraffic && preview.provenance?.trafficObservedCount === 0 && (
+                <div className="text-[11px] ux-muted">
+                  No observed ADS-B/AIS tracks in this area right now
                   {value.blendSyntheticFallback ? ' (using deterministic corridor fallback)' : ''}. Try{' '}
-                  <strong>Historical</strong> (Last 6h/24h) or a wider 24–30 km theater (
-                  <code className="font-mono">riyadh-metro-24km-v1</code>,{' '}
-                  <code className="font-mono">jeddah-coast-v1</code>,{' '}
-                  <code className="font-mono">jubail-coast-30km-v1</code>).
+                  <strong>Historical</strong> (Last 6h/24h) or a wider 24–30 km theater (Riyadh Metro, Jeddah Coast, or Jubail Coast).
                 </div>
               )}
-              {preview.provenance.omissions && preview.provenance.omissions.length > 0 && (
-                <div className="text-[10px] text-amber-600 dark:text-amber-400">
+              {preview.provenance?.omissions && preview.provenance.omissions.length > 0 && (
+                <div className="text-[11px] sim-metric-warn">
                   {preview.provenance.omissions[0].reason}
                 </div>
               )}
             </div>
           )}
         </div>
+      )}
+        </>
       )}
     </div>
   )

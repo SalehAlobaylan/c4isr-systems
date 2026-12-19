@@ -103,6 +103,7 @@ import { SimulationSetupPanel } from './map-panels/SimulationSetupPanel'
 import type { SimPlacementTool } from './map-panels/simClient'
 import { SpatialToolsPanel } from './map-panels/SpatialToolsPanel'
 import { useMapPanelController } from './map-panels/useMapPanelController'
+import { toast } from '@/stores/toasts'
 
 const empty: FeatureCollection = { type: 'FeatureCollection', features: [] }
 type MapResponse = {
@@ -1272,9 +1273,17 @@ export function PublicAtlasWorkspace() {
     }
   }, [search.selected, deepFeature, data.detail.data, externalDetail.data, scopeKey])
 
+  const isSimPanelActive =
+    panels.drawerOpen &&
+    (panels.panel === 'simulate' ||
+      panels.panel === 'coverage' ||
+      panels.panel === 'salvo' ||
+      panels.panel === 'bench')
+
   // Selecting an object opens the floating SelectionPeekCard — NEVER hijacks the left drawer!
   const inspect = useCallback(
     (hits: Feature[]) => {
+      if (isSimPanelActive) return
       setSelected(hits)
       const p = hits[0]?.properties
       if (p?.evidenceId && (p.kind === 'earthquakes' || p.kind === 'thermal')) {
@@ -1284,7 +1293,7 @@ export function PublicAtlasWorkspace() {
         void navigate({ search: (old) => ({ ...old, selected: `${p.kind}:${p.recordId}` }), replace: true })
       }
     },
-    [data, navigate],
+    [data, isSimPanelActive, navigate],
   )
 
   const record = selected[0]
@@ -1924,7 +1933,11 @@ export function PublicAtlasWorkspace() {
         return
       }
       cameraRef.current?.focus(lng, lat)
-      setMapError(`Centered camera at ${lat.toFixed(4)}°, ${lng.toFixed(4)}° (WGS84).`)
+      toast({
+        title: `Centered camera at ${lat.toFixed(4)}°, ${lng.toFixed(4)}° (WGS84)`,
+        variant: 'info',
+        durationMs: 3500,
+      })
     },
     [createBufferAt],
   )
@@ -2096,7 +2109,11 @@ export function PublicAtlasWorkspace() {
     if (tool !== 'investigations' || !panels.hasDrawerOpen) {
       openTool('investigations')
     }
-    setMapError(`Queued "${citation.label || citation.id}" for the active investigation.`)
+    toast({
+      title: `Queued "${citation.label || citation.id}" for the active investigation`,
+      variant: 'success',
+      durationMs: 4000,
+    })
   }
 
   const validReferenceDrawing =
@@ -2581,8 +2598,21 @@ export function PublicAtlasWorkspace() {
               onCopyShareLink={() => {
                 void navigator.clipboard
                   ?.writeText(shareLink())
-                  .then(() => setMapError('View link copied. The recipient needs their own grants.'))
-                  .catch(() => setMapError('Copy the address bar to share this authorized view.'))
+                  .then(() =>
+                    toast({
+                      title: 'View link copied',
+                      description: 'The recipient needs their own workspace access.',
+                      variant: 'success',
+                      durationMs: 3500,
+                    }),
+                  )
+                  .catch(() =>
+                    toast({
+                      title: 'Copy the address bar to share this view',
+                      variant: 'info',
+                      durationMs: 4000,
+                    }),
+                  )
               }}
             />
           )}
@@ -2593,7 +2623,13 @@ export function PublicAtlasWorkspace() {
               onSelectTool={setSimTool}
               onOverlayChange={setSimOverlay}
               onFitBounds={(bounds) => cameraRef.current?.fitBounds(bounds)}
-              onNotice={setMapError}
+              onNotice={(message) =>
+                toast({
+                  title: message,
+                  variant: 'info',
+                  durationMs: 3200,
+                })
+              }
               registerMapClick={registerSimMapClick}
             />
           )}
@@ -2604,8 +2640,15 @@ export function PublicAtlasWorkspace() {
               onSelectTool={setCovTool}
               onOverlayChange={setSimOverlay}
               onFitBounds={(bounds) => cameraRef.current?.fitBounds(bounds)}
-              onNotice={setMapError}
+              onNotice={(message) =>
+                toast({
+                  title: message,
+                  variant: 'info',
+                  durationMs: 3200,
+                })
+              }
               registerMapClick={registerSimMapClick}
+              onOpenSimPanel={(target, label) => panels.openPanel(target, label)}
             />
           )}
 
@@ -2615,7 +2658,13 @@ export function PublicAtlasWorkspace() {
               onSelectTool={setSalvoTool}
               onOverlayChange={setSimOverlay}
               onFitBounds={(bounds) => cameraRef.current?.fitBounds(bounds)}
-              onNotice={setMapError}
+              onNotice={(message) =>
+                toast({
+                  title: message,
+                  variant: 'info',
+                  durationMs: 3200,
+                })
+              }
               registerMapClick={registerSimMapClick}
             />
           )}
@@ -2626,7 +2675,13 @@ export function PublicAtlasWorkspace() {
               onSetPickingPoint={setBenchPicking}
               onOverlayChange={setSimOverlay}
               onFitBounds={(bounds) => cameraRef.current?.fitBounds(bounds)}
-              onNotice={setMapError}
+              onNotice={(message) =>
+                toast({
+                  title: message,
+                  variant: 'info',
+                  durationMs: 3200,
+                })
+              }
               registerMapClick={registerSimMapClick}
             />
           )}
@@ -2656,7 +2711,11 @@ export function PublicAtlasWorkspace() {
                   selected[0] ? String(selected[0].properties?.name ?? selected[0].properties?.title ?? '') : undefined
                 }
                 onOpenCleanRoomAssessment={(hint) => {
-                  setMapError(hint.reminder)
+                  toast({
+                    title: hint.reminder,
+                    variant: 'info',
+                    durationMs: 5000,
+                  })
                   openTool('investigations')
                 }}
               />
@@ -2887,8 +2946,8 @@ export function PublicAtlasWorkspace() {
             </div>
           )}
 
-          {/* ROLE 3: Compact Floating Selection Peek Card (never steals the left drawer!) */}
-          <SelectionPeekCard
+          {/* ROLE 3: Compact Floating Selection Peek Card (never steals the left drawer, hidden during Sim mode!) */}
+          {!isSimPanelActive && <SelectionPeekCard
             selected={selected}
             pinnedPlace={pinnedPlace}
             referenceDrawing={validReferenceDrawing}
@@ -2942,7 +3001,7 @@ export function PublicAtlasWorkspace() {
             onClearReferenceDrawing={() => setReferenceDrawing(undefined)}
             onProbeHere={handleProbeAt}
             onOpenAoiCutout={() => setAoiCutoutOpen(true)}
-          />
+          />}
 
           {/* ROLE 4: Contextual Expandable Map Legend with inline layer visibility toggles */}
           {!panels.cleanMap && (
@@ -2997,8 +3056,20 @@ export function PublicAtlasWorkspace() {
               const text = `${lat.toFixed(5)}, ${lng.toFixed(5)}`
               void navigator.clipboard
                 ?.writeText(text)
-                .then(() => setMapError(`Copied WGS84 coordinates: ${text}`))
-                .catch(() => setMapError(`WGS84 coordinates: ${text}`))
+                .then(() =>
+                  toast({
+                    title: `Copied coordinates: ${text}`,
+                    variant: 'success',
+                    durationMs: 3000,
+                  }),
+                )
+                .catch(() =>
+                  toast({
+                    title: `WGS84 coordinates: ${text}`,
+                    variant: 'info',
+                    durationMs: 4000,
+                  }),
+                )
             }}
             onMeasureFromHere={(lng, lat) => {
               setMode('measure')

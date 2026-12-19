@@ -10,7 +10,7 @@ import { WorkspaceChooser } from '@/components/navigation/WorkspaceChooser'
 
 /** Navigation chooses authorized resources; it never changes account identity. */
 export function WorkspaceHeader() {
-  const { session, select, prefix, signal, connectionWarning, revalidate } = useWorkspace()
+  const { session, select, prefix, signal, connectionWarning, reauthRequired, reauthMessage, isSwitching, revalidate } = useWorkspace()
   const { status } = useRealtime()
   const location = useLocation(),path=location.pathname
   const more=useRef<HTMLDetailsElement>(null)
@@ -47,8 +47,11 @@ export function WorkspaceHeader() {
     }catch {if(!signal.aborted){if(exerciseResource)chooseExercise();else setError('Simulation access could not be opened. Check the connection and your authoring or exercise grant.')}}
     finally {if(!signal.aborted)setOpeningSimulation(false)}
   }
+  const compactMapBar = path === '/map' && publicArea
   const nav = publicArea ? [
-    ['/map', 'Map'], ['/systems', 'Systems'], ...(can('sources.read') ? [['/intelligence', 'Imagery']] : []),
+    ['/map', 'Map'], ['/systems', 'Systems'],
+    // On /map, Imagery already has a dedicated primary entry in the left MapRail.
+    ...(!compactMapBar && can('sources.read') ? [['/intelligence', 'Imagery']] : []),
     ...(can('assessments.read') ? [['/intelligence?view=review', 'Assessments']] : []),
     ...(can('context.export') ? [['/intelligence?view=context', 'Context packages']] : []),
   ] : [
@@ -57,7 +60,6 @@ export function WorkspaceHeader() {
   ]
   const params = new URLSearchParams(location.searchStr)
   const view = params.get('view') || (params.has('assessment')?'review':params.has('job')?'analysis':'compare')
-  const compactMapBar = path === '/map' && publicArea
   const navLinks = nav.map(([url, label]) => {
     const [to, query] = url.split('?')
     const tab = query?.split('=')[1]
@@ -72,7 +74,7 @@ export function WorkspaceHeader() {
     } : undefined} aria-current={active ? 'page' : undefined}>{label}</Link>
   })
   const moreMenu = (
-    <details ref={more} className={`workspace-more${compactMapBar ? ' workspace-more--dark' : ''}`} onKeyDown={e=>{if(e.key==='Escape'&&more.current){more.current.open=false;more.current.querySelector('summary')?.focus()}}}><summary aria-label="More workspaces">More</summary><nav aria-label="Supporting workspaces">
+    <details ref={more} className={`workspace-more${compactMapBar ? ' workspace-more--dark' : ''}`} onKeyDown={e=>{if(e.key==='Escape'&&more.current){more.current.open=false;more.current.querySelector('summary')?.focus()}}}><summary aria-label="More workspaces">{compactMapBar ? 'Workspaces' : 'More'}</summary><nav aria-label="Supporting workspaces">
       <Link to="/">Home</Link>{publicArea ? <><Link to="/weather-reports">Weather & official reports</Link><Link to="/external-tracks">Aircraft & vessels</Link>{!mapOnly&&<Link to="/simulation-studio">Simulation Studio</Link>}</> : !input && <><Link to="/scenarios">Legacy scenarios</Link><Link to="/assets">Controlled assets</Link><Link to="/board">Operations board</Link><Link to="/alerts">Alerts</Link><Link to="/incidents">Incidents</Link></>}
       {!mapOnly&&exerciseResource&&publicArea&&<button className="text-left p-2" onClick={chooseExercise}>Choose exercise COP</button>}
       {!input && <Link to="/timeline">Audit history</Link>}
@@ -91,10 +93,14 @@ export function WorkspaceHeader() {
         )}
         <nav ref={navigation} className="workspace-nav-inline" aria-label="Workspace navigation">{navLinks}</nav>
         <div className="workspace-context workspace-context--dark" role="region" aria-label="Workspace context" data-resource={resourceKey(session.resource)}>
+          <span className="workspace-connection workspace-connection--compact" data-connected={status === 'connected'} title="Realtime event stream status. Source freshness is reported separately.">
+            {status === 'connected' ? 'LIVE' : status === 'connecting' || status === 'reconnecting' ? 'RETRY' : 'OFFLINE'}
+          </span>
           <WorkspaceChooser resources={resources} onChoose={change} openRequest={chooserRequest}/>
           {moreMenu}
         </div>
         <div className="workspace-identity workspace-identity--compact">
+          {isSwitching && <span className="workspace-switching-pill" role="status">Switching…</span>}
           <span className="workspace-account" title={`Registered operator: ${session.operator.id}`}>{session.operator.name}</span>
           <SessionLogin compact />
         </div>
@@ -108,6 +114,7 @@ export function WorkspaceHeader() {
             {!mapOnly&&<button className={!publicArea ? 'is-active' : ''} aria-pressed={!publicArea} disabled={openingSimulation} onClick={()=>void openSimulation()}>{openingSimulation?'Opening…':'Simulation'}</button>}
           </div>
           <div className="workspace-identity">
+            {isSwitching && <span className="workspace-switching-pill" role="status">Switching…</span>}
             <span className="workspace-account" title={`Registered operator: ${session.operator.id}`}>{session.operator.name}</span>
             <SessionLogin compact />
           </div>
@@ -122,7 +129,16 @@ export function WorkspaceHeader() {
         </div>
       </>
     )}
-    {connectionWarning&&<div className="workspace-connection-warning" role="status">{connectionWarning} <button className="ux-button" onClick={()=>void revalidate()}>Retry connection</button></div>}
+    {reauthRequired && (
+      <div className="workspace-reauth-banner" role="alert">
+        <span>{reauthMessage}</span>
+        <div className="flex items-center gap-2">
+          <button type="button" className="ux-button" data-primary onClick={() => void revalidate()}>Reconnect</button>
+          <SessionLogin compact />
+        </div>
+      </div>
+    )}
+    {!reauthRequired && connectionWarning && <div className="workspace-connection-warning" role="status">{connectionWarning} <button className="ux-button" onClick={()=>void revalidate()}>Retry connection</button></div>}
     {error && <p className="workspace-error" role="alert">{error}</p>}
   </div>
 }

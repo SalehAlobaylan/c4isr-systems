@@ -264,28 +264,36 @@ def run_salvo_policy(
                 desired_dir = flt.aim_enu - flt.pos
                 dist = float(np.linalg.norm(desired_dir))
 
+            prev_flt_pos = flt.pos.copy()
             d_norm = float(np.linalg.norm(desired_dir))
             if d_norm > 1e-3:
                 flt.vel = (desired_dir / d_norm) * flt.speed_mps
             step_move = flt.speed_mps * dt_s
             flt.pos = flt.pos + flt.vel * dt_s
+            t_next = round(t_s + dt_s, 3)
             if record_replay and (len(flt.samples) == 0 or step % 2 == 0):
-                flt.samples.append([t_s, round(float(flt.pos[0]), 1), round(float(flt.pos[1]), 1), round(float(flt.pos[2]), 1)])
+                flt.samples.append([t_next, round(float(flt.pos[0]), 1), round(float(flt.pos[1]), 1), round(float(flt.pos[2]), 1)])
 
-            # Check proximity fuze / intercept resolution
+            # Continuous CPA proximity fuze check over [t_s, t_next] at synchronized target timestamps
             hit_now = False
             if target_th is not None:
-                t_pos_after, t_vel_after, _ = target_th.state_at(t_s)
-                if float(np.linalg.norm(t_pos_after - flt.pos)) <= max(35.0, step_move * 0.95):
+                t_pos_after, t_vel_after, _ = target_th.state_at(t_next)
+                d0 = t_pos - prev_flt_pos
+                d1 = t_pos_after - flt.pos
+                seg = d1 - d0
+                seg_len2 = float(np.dot(seg, seg))
+                alpha = float(np.clip(-np.dot(d0, seg) / seg_len2, 0.0, 1.0)) if seg_len2 > 1e-9 else 1.0
+                cpa_dist = float(np.linalg.norm(d0 + alpha * seg))
+                if cpa_dist <= 35.0:
                     hit_now = True
-                    flt.pos = t_pos_after.copy()
+                    flt.pos = t_pos + alpha * (t_pos_after - t_pos)
             elif dist <= max(40.0, step_move):
                 flt.active = False
                 flt.outcome = "expired"
-                flt.end_s = t_s
+                flt.end_s = t_next
                 batt_by_id[flt.battery_id].active_interceptors = max(0, batt_by_id[flt.battery_id].active_interceptors - 1)
                 if record_replay:
-                    flt.samples.append([t_s, round(float(flt.pos[0]), 1), round(float(flt.pos[1]), 1), round(float(flt.pos[2]), 1)])
+                    flt.samples.append([t_next, round(float(flt.pos[0]), 1), round(float(flt.pos[1]), 1), round(float(flt.pos[2]), 1)])
                 continue
 
             if hit_now and target_th is not None:

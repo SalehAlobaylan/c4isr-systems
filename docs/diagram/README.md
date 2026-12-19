@@ -1,9 +1,10 @@
 # EMAD diagrams
 
-Start with [EMAD at a glance](architecture/emad-system-overview.png) for the whole system or [the analyst’s desk poster](analysts-desk/the-analysts-desk-poster.png) for six examples of how people use it. The illustrated scenarios are fictional.
+Start with the [full architecture](architecture/emad-full-architecture.png) for the system’s components or [the analyst’s desk poster](analysts-desk/the-analysts-desk-poster.png) for six examples of how people use it. The illustrated scenarios are fictional.
 
 ## Architecture
 
+- [EMAD full architecture](architecture/emad-full-architecture.png) — Follow labeled connections from the browser through the Go server to background workers, shared storage, operations, and offline consumers. The diagram covers the default map profile, configured geographic services, and the historical exercise profile as of 22 November 2026.
 - [System architecture](architecture/system-architecture.png) — Browser, Go server, workers, and storage.
 - [Public evidence flow](architecture/public-evidence-flow.png) — How reports become searchable evidence.
 - [Geographic release lifecycle](architecture/geographic-release-lifecycle.png) — How prepared geography moves through verification and release.

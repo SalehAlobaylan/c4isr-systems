@@ -17,6 +17,9 @@ export interface WorkspaceSession {
   revalidate: () => Promise<void>
   invalidate: () => void
   connectionWarning?: string
+  reauthRequired?: boolean
+  reauthMessage?: string
+  isSwitching?: boolean
 }
 
 export const WorkspaceContext = createContext<WorkspaceSession | null>(null)

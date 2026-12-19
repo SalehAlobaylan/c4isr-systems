@@ -207,15 +207,31 @@ export function cloneSalvoDraft(d: SalvoSetupDraft): SalvoSetupDraft {
   return JSON.parse(JSON.stringify(d)) as SalvoSetupDraft
 }
 
-export function applySalvoPreset(env: SalvoEnvironment, presetId: SalvoPresetId): SalvoSetupDraft {
-  const base = cloneSalvoDraft(env.defaults)
+export function applySalvoPreset(
+  env: SalvoEnvironment,
+  presetId: SalvoPresetId,
+  currentDraft?: SalvoSetupDraft | null,
+): SalvoSetupDraft {
+  const sameEnv = currentDraft && currentDraft.environmentId === env.id
+  const base = sameEnv ? cloneSalvoDraft(currentDraft) : cloneSalvoDraft(env.defaults)
   const shortTitle = env.title.split('(')[0].trim()
   base.presetId = presetId
-  if (presetId === 'mixed_swarm_decoys') return base
+  if (presetId === 'mixed_swarm_decoys') {
+    return {
+      ...base,
+      title: env.defaults.title,
+      visibilityKm: env.defaults.visibilityKm,
+      windAddEnuMps: [...env.defaults.windAddEnuMps],
+      enableCivilianTraffic: env.defaults.enableCivilianTraffic,
+      raid: { ...env.defaults.raid },
+    }
+  }
   if (presetId === 'saturation_salvo') {
     return {
       ...base,
       title: `${shortTitle} — Ballistic + Cruise Saturation`,
+      visibilityKm: env.defaults.visibilityKm,
+      windAddEnuMps: [...env.defaults.windAddEnuMps],
       raid: { ...base.raid, decoys: 3, uavs: 6, cruiseMissiles: 4, ballisticMissiles: 3, waves: 2, ingressSpreadDeg: 130 },
     }
   }
@@ -223,6 +239,8 @@ export function applySalvoPreset(env: SalvoEnvironment, presetId: SalvoPresetId)
     return {
       ...base,
       title: `${shortTitle} — Civil Airspace Deconfliction`,
+      visibilityKm: env.defaults.visibilityKm,
+      windAddEnuMps: [...env.defaults.windAddEnuMps],
       enableCivilianTraffic: true,
       raid: { ...base.raid, decoys: 2, uavs: 5, cruiseMissiles: 3, ballisticMissiles: 1, waves: 2 },
     }

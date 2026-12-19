@@ -237,6 +237,14 @@ export const fetchSimRuns = async () => (await simJson<{ runs: SimRunJob[] }>('/
 export const fetchSimNetworks = async () =>
   (await simJson<{ networks: SharedSensorNetwork[] }>('/networks')).networks
 export const fetchSimRun = (jobId: string) => simJson<SimRunJob>(`/runs/${encodeURIComponent(jobId)}`)
+export const fetchSimReplaySourceDraft = async (jobId: string): Promise<SimSetupDraft | null> => {
+  try {
+    const doc = await simJson<{ sourceDraft?: SimSetupDraft | null }>(`/runs/${encodeURIComponent(jobId)}/replay.json`)
+    return doc?.sourceDraft ?? null
+  } catch {
+    return null
+  }
+}
 export const startSimRun = (draft: SimSetupDraft, jobId?: string) =>
   simJson<SimRunJob>('/runs', {
     method: 'POST',
@@ -282,10 +290,52 @@ export function draftFromEnvironment(env: SimEnvironment): SimSetupDraft {
   }
 }
 
-export function applyTacticalPreset(env: SimEnvironment, presetId: SimTacticalPresetId): SimSetupDraft {
-  const base = draftFromEnvironment(env)
+export function applyTacticalPreset(
+  env: SimEnvironment,
+  presetId: SimTacticalPresetId,
+  currentDraft?: SimSetupDraft | null,
+): SimSetupDraft {
+  const defaults = draftFromEnvironment(env)
+  const preserveGeometry = Boolean(currentDraft && currentDraft.environmentId === env.id)
+  const base: SimSetupDraft = preserveGeometry && currentDraft
+    ? {
+        ...defaults,
+        mode: currentDraft.mode,
+        seed: currentDraft.seed,
+        enableCivilianTraffic: currentDraft.enableCivilianTraffic,
+        sensorNetworkId: currentDraft.sensorNetworkId,
+        radar: { ...currentDraft.radar },
+        launcher: { ...currentDraft.launcher },
+        protectedZone: { ...currentDraft.protectedZone },
+        threat: {
+          ...defaults.threat,
+          waypoints:
+            currentDraft.threat.waypoints.length >= 2
+              ? currentDraft.threat.waypoints.map((w) => [w[0], w[1], w[2]] as [number, number, number])
+              : defaults.threat.waypoints,
+        },
+      }
+    : defaults
   if (presetId === 'default_uav') {
-    return base
+    return {
+      ...base,
+      title: defaults.title,
+      threat: {
+        ...base.threat,
+        kind: defaults.threat.kind,
+        speedMps: defaults.threat.speedMps,
+        rcsM2: defaults.threat.rcsM2,
+      },
+      launcher: {
+        ...base.launcher,
+        speedMps: defaults.launcher.speedMps,
+      },
+      shrapnel: { ...defaults.shrapnel },
+      atmosphere: {
+        windScale: defaults.atmosphere.windScale,
+        windAddEnuMps: [...defaults.atmosphere.windAddEnuMps] as [number, number, number],
+      },
+    }
   }
   if (presetId === 'cruise_skim') {
     return {
@@ -339,6 +389,25 @@ export function applyTacticalPreset(env: SimEnvironment, presetId: SimTacticalPr
   }
 }
 
+export function computePathMetrics(
+  waypoints: [number, number, number][],
+  speedMps: number,
+): { distanceKm: number; durationS: number } {
+  if (waypoints.length < 2) return { distanceKm: 0, durationS: 0 }
+  let totalM = 0
+  for (let i = 1; i < waypoints.length; i++) {
+    const [lon1, lat1, z1] = waypoints[i - 1]
+    const [lon2, lat2, z2] = waypoints[i]
+    const midLatRad = (((lat1 + lat2) * 0.5) * Math.PI) / 180
+    const dx = (lon2 - lon1) * 111319.49 * Math.cos(midLatRad)
+    const dy = (lat2 - lat1) * 111132.92
+    const dz = z2 - z1
+    totalM += Math.hypot(dx, dy, dz)
+  }
+  const speed = Math.max(1, speedMps)
+  return { distanceKm: totalM / 1000, durationS: totalM / speed }
+}
+
 export function isPointInEnvBounds(
   lng: number,
   lat: number,
@@ -387,6 +456,16 @@ export function buildSimulationOverlay(
       coordinates: [circleRing(draft.radar.lon, draft.radar.lat, draft.radar.maxRangeM)],
     },
     properties: { simKind: 'radar-range' },
+  })
+
+  // Launcher / interceptor max range ring
+  features.push({
+    type: 'Feature',
+    geometry: {
+      type: 'Polygon',
+      coordinates: [circleRing(draft.launcher.lon, draft.launcher.lat, draft.launcher.maxRangeM)],
+    },
+    properties: { simKind: 'launcher-range' },
   })
 
   // Protected zone circle

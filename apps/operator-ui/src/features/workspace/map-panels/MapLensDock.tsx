@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   ActivityIcon,
+  BoxIcon,
   LayersIcon,
-  LayoutGridIcon,
   MapIcon,
   TargetIcon,
 } from '@/components/icons'
@@ -166,10 +166,10 @@ export function MapLensDock({
       <button
         type="button"
         className="map-lens-dock-btn"
-        title="Lift current AOI to 3D geological cutout"
+        title="Lift current study area into an interactive 3D terrain cutout"
         onClick={onOpenAoiCutout}
       >
-        <LayoutGridIcon className="size-3.5" />
+        <BoxIcon className="size-3.5" />
         <span>3D Cutout</span>
       </button>
 
@@ -177,7 +177,7 @@ export function MapLensDock({
         type="button"
         className="map-lens-dock-btn"
         disabled={deconstructBusy}
-        title="Explode active map layers into CSS-3D strata"
+        title="Explode active map layers into stacked 3D elevation strata"
         onClick={onOpenDeconstruct}
       >
         <LayersIcon className="size-3.5" />

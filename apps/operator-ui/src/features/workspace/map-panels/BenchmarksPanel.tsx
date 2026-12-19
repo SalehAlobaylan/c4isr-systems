@@ -1,6 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FeatureCollection } from 'geojson'
-import { LayoutGridIcon, RefreshIcon } from '@/components/icons'
+import { LayoutGridIcon } from '@/components/icons'
+import {
+  NumericInput,
+  SIM_LEGEND_COLORS,
+  SimPanelErrorBoundary,
+  SimServiceStatus,
+  UNIFIED_SIM_HUB_ADDR,
+  loadSharedSimEnvironmentId,
+  loadSharedWorldContext,
+  saveSharedSimEnvironmentId,
+  saveSharedWorldContext,
+} from './SimPanelShared'
 import {
   buildBenchOverlay,
   fetchBenchEnvironments,
@@ -33,7 +44,55 @@ interface BenchmarksPanelProps {
   registerMapClick: (handler: ((point: [number, number]) => void) | null) => void
 }
 
-export function BenchmarksPanel({
+type BenchTab = 'mc' | 'leaderboard'
+
+interface SavedBenchState {
+  tab: BenchTab
+  interceptAglM: number
+  threatSpeedMps: number
+  threatHeadingDeg: number
+  trials: number
+  windSigma: number
+  windAddE: number
+  windAddN: number
+  seedCount: 2 | 4
+}
+
+const BENCH_STORAGE_KEY = 'emad:bench-setup:v1'
+
+const DEFAULT_BENCH_STATE: SavedBenchState = {
+  tab: 'mc',
+  interceptAglM: 550,
+  threatSpeedMps: 125,
+  threatHeadingDeg: 45,
+  trials: 120,
+  windSigma: 4.0,
+  windAddE: 10,
+  windAddN: -3,
+  seedCount: 2,
+}
+
+function loadSavedBenchState(): SavedBenchState {
+  try {
+    const raw = window.sessionStorage.getItem(BENCH_STORAGE_KEY)
+    if (raw) {
+      return { ...DEFAULT_BENCH_STATE, ...(JSON.parse(raw) as Partial<SavedBenchState>) }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_BENCH_STATE
+}
+
+export function BenchmarksPanel(props: BenchmarksPanelProps) {
+  return (
+    <SimPanelErrorBoundary panelName="Benchmarks & AI">
+      <BenchmarksPanelInner {...props} />
+    </SimPanelErrorBoundary>
+  )
+}
+
+function BenchmarksPanelInner({
   pickingPoint,
   onSetPickingPoint,
   onOverlayChange,
@@ -41,24 +100,31 @@ export function BenchmarksPanel({
   onNotice,
   registerMapClick,
 }: BenchmarksPanelProps) {
+  const initial = useMemo(() => loadSavedBenchState(), [])
   const [health, setHealth] = useState<BenchHealth | null>(null)
   const [envs, setEnvs] = useState<BenchEnvironment[]>([])
   const [models, setModels] = useState<BenchModelsStatus | null>(null)
   const [leaderboard, setLeaderboard] = useState<BenchmarkReport | null>(null)
+  const [activeTab, setActiveTab] = useState<BenchTab>(initial.tab)
   const [envId, setEnvId] = useState('')
   const [point, setPoint] = useState<[number, number] | null>(null)
-  const [interceptAglM, setInterceptAglM] = useState(550)
-  const [threatSpeedMps, setThreatSpeedMps] = useState(125)
-  const [trials, setTrials] = useState(120)
-  const [windSigma, setWindSigma] = useState(4.0)
-  const [windAddE, setWindAddE] = useState(10)
+  const [interceptAglM, setInterceptAglM] = useState(initial.interceptAglM)
+  const [threatSpeedMps, setThreatSpeedMps] = useState(initial.threatSpeedMps)
+  const [threatHeadingDeg, setThreatHeadingDeg] = useState(initial.threatHeadingDeg)
+  const [trials, setTrials] = useState(initial.trials)
+  const [windSigma, setWindSigma] = useState(initial.windSigma)
+  const [windAddE, setWindAddE] = useState(initial.windAddE)
+  const [windAddN, setWindAddN] = useState(initial.windAddN)
+  const [seedCount, setSeedCount] = useState<2 | 4>(initial.seedCount)
   const [mcResult, setMcResult] = useState<MonteCarloResult | null>(null)
   const [mcBusy, setMcBusy] = useState(false)
   const [benchBusy, setBenchBusy] = useState(false)
   const [loading, setLoading] = useState(true)
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState('')
-  const [worldContext, setWorldContext] = useState<WorldContextConfig>(DEFAULT_WORLD_CONTEXT_CONFIG)
+  const [worldContext, setWorldContext] = useState<WorldContextConfig>(() =>
+    loadSharedWorldContext(DEFAULT_WORLD_CONTEXT_CONFIG),
+  )
   const [worldPreview, setWorldPreview] = useState<WorldContextPreviewResponse | null>(null)
   const hasFitted = useRef(false)
 
@@ -79,7 +145,8 @@ export function BenchmarksPanel({
       setModels(mod)
       setLeaderboard(lb)
       if (envList.length > 0) {
-        const chosen = envList.find((e) => e.id === envId) ?? envList[0]
+        const sharedEnvId = loadSharedSimEnvironmentId()
+        const chosen = envList.find((e) => e.id === (envId || sharedEnvId)) ?? envList[0]
         setEnvId(chosen.id)
         setPoint((prev) => prev ?? chosen.centerLonLat)
         if (fitOnFirst && !hasFitted.current) {
@@ -100,7 +167,11 @@ export function BenchmarksPanel({
         setError(boot.error || 'Could not start Benchmark service automatically.')
       } else {
         setHealth(null)
-        setError(e instanceof Error ? e.message : 'Local Benchmark service offline (:8768).')
+        setError(
+          e instanceof Error
+            ? e.message
+            : `Unified Simulation Hub is offline (expected at ${UNIFIED_SIM_HUB_ADDR}).`,
+        )
       }
     } finally {
       setLoading(false)
@@ -116,6 +187,33 @@ export function BenchmarksPanel({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  useEffect(() => {
+    if (envId) saveSharedSimEnvironmentId(envId)
+  }, [envId])
+
+  useEffect(() => {
+    saveSharedWorldContext(worldContext)
+  }, [worldContext])
+
+  useEffect(() => {
+    try {
+      const payload: SavedBenchState = {
+        tab: activeTab,
+        interceptAglM,
+        threatSpeedMps,
+        threatHeadingDeg,
+        trials,
+        windSigma,
+        windAddE,
+        windAddN,
+        seedCount,
+      }
+      window.sessionStorage.setItem(BENCH_STORAGE_KEY, JSON.stringify(payload))
+    } catch {
+      // ignore storage errors
+    }
+  }, [activeTab, interceptAglM, threatSpeedMps, threatHeadingDeg, trials, windSigma, windAddE, windAddN, seedCount])
 
   useEffect(() => {
     onOverlayChange(mergeWorldContextOverlay(buildBenchOverlay(selectedEnv, point, mcResult), worldPreview))
@@ -145,10 +243,10 @@ export function BenchmarksPanel({
         lat: point[1],
         interceptAglM,
         threatSpeedMps,
-        threatHeadingDeg: 45,
+        threatHeadingDeg,
         trials,
         windSigmaMps: windSigma,
-        windAddEnuMps: [windAddE, -3, 0],
+        windAddEnuMps: [windAddE, windAddN, 0],
         worldContext,
       })
       setMcResult(res)
@@ -165,10 +263,11 @@ export function BenchmarksPanel({
   const handleRunBenchmark = async () => {
     setBenchBusy(true)
     setError('')
+    const seeds = seedCount === 4 ? [1001, 2002, 3003, 4004] : [1001, 2002]
     try {
       const rep = await runBenchmarkApi({
         biomes: envs.slice(0, 3).map((e) => e.id),
-        seeds: [1001, 2002],
+        seeds,
         worldContext,
       })
       setLeaderboard(rep)
@@ -182,253 +281,351 @@ export function BenchmarksPanel({
 
   return (
     <div className="map-drawer-pane">
-      {/* 1. Service & ML Models Status */}
+      {/* 1. Service, Environment & ML Models Status */}
       <div className="map-card">
-        <div className="map-panel-section-head">
-          <h3>1. Monte Carlo &amp; AI Models</h3>
-          <button type="button" className="ux-button" onClick={() => void refreshService(false)} disabled={loading}>
-            <RefreshIcon className="size-3.5" />
-          </button>
-        </div>
+        <SimServiceStatus
+          title="1. Monte Carlo & AI Models"
+          readyLabel="Bench Ready"
+          versionLabel={health?.engineVersion?.replace('emad-bench-py-', 'v')}
+          loading={loading}
+          startingService={starting}
+          connected={Boolean(health)}
+          error={!health ? error : undefined}
+          refreshAriaLabel="Reconnect to benchmarks hub"
+          onRefresh={() => void refreshService(false)}
+          onStartService={async () => {
+            setStarting(true)
+            const b = await startLocalBenchService()
+            setStarting(false)
+            if (b.ok) await refreshService(true, false)
+            else setError(b.error || 'Start failed')
+          }}
+          onRetryConnection={() => void refreshService(true, false)}
+        />
 
-        {health ? (
-          <div className="space-y-1.5 text-xs">
-            <p className="ux-muted">
-              <strong>Bench Ready</strong> · <code>{health.engineVersion.replace('emad-bench-py-', 'v')}</code>
-            </p>
-            <div className="grid grid-cols-2 gap-1.5">
-              <div className="rounded border border-slate-300/60 p-1.5">
-                <div className="text-[10px] uppercase ux-muted">ML Debris Surrogate</div>
+        {envs.length > 0 && selectedEnv && (
+          <div className="space-y-1.5">
+            <label className="block">
+              <span>Prepared geographic environment</span>
+              <select
+                className="atlas-field"
+                value={selectedEnv.id}
+                onChange={(e) => {
+                  const next = envs.find((x) => x.id === e.target.value)
+                  if (!next) return
+                  setEnvId(next.id)
+                  setPoint(next.centerLonLat)
+                  setMcResult(null)
+                  onFitBounds(next.boundsWgs84)
+                }}
+              >
+                {envs.map((env) => (
+                  <option key={env.id} value={env.id}>
+                    {env.title}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="grid grid-cols-2 gap-1.5 text-xs">
+              <div
+                className="sim-metric-card"
+                title="Fast ML surrogate approximating 3D shrapnel drift (R² fit and per-query latency)"
+              >
+                <div className="text-[10px] uppercase ux-muted">Debris Drift Model</div>
                 <div className="font-semibold">
-                  {models?.debrisSurrogate.available ? 'Active (<1 ms)' : 'Not trained'}
+                  {models?.debrisSurrogate?.available ? 'Active (<1 ms)' : 'Not trained'}
                 </div>
-                {models?.debrisSurrogate.metadata && (
+                {models?.debrisSurrogate?.metadata && (
                   <div className="text-[10px] font-mono ux-muted">
-                    R² {models.debrisSurrogate.metadata.valR2DriftE?.toFixed(2)} · {models.debrisSurrogate.metadata.inferenceMs}ms
+                    Fit {models.debrisSurrogate.metadata.valR2DriftE?.toFixed(2) ?? '—'} ·{' '}
+                    {models.debrisSurrogate.metadata.inferenceMs ?? '—'} ms
                   </div>
                 )}
               </div>
-              <div className="rounded border border-slate-300/60 p-1.5">
-                <div className="text-[10px] uppercase ux-muted">RL AI WTA Policy</div>
+              <div
+                className="sim-metric-card"
+                title="Reinforcement-learning Weapon-Target Allocation policy trained across multi-biome raids"
+              >
+                <div className="text-[10px] uppercase ux-muted">AI Allocation Policy</div>
                 <div className="font-semibold">
-                  {models?.aiWtaPolicy.available ? 'Trained (Live)' : 'Not trained'}
+                  {models?.aiWtaPolicy?.available ? 'Trained (Live)' : 'Not trained'}
                 </div>
-                {models?.aiWtaPolicy.metadata?.validation?.ai_policy && (
+                {models?.aiWtaPolicy?.metadata?.validation?.ai_policy && (
                   <div className="text-[10px] font-mono ux-muted">
-                    Val {models.aiWtaPolicy.metadata.validation.ai_policy.meanScore} pts
+                    Score {models.aiWtaPolicy.metadata.validation.ai_policy.meanScore} pts
                   </div>
                 )}
               </div>
             </div>
           </div>
-        ) : starting || loading ? (
-          <p className="ux-muted text-xs">Starting unified Simulation Hub on <code>127.0.0.1:8765</code>…</p>
-        ) : (
-          <div className="ux-notice space-y-2 text-xs" role="alert">
-            <p><strong>Benchmark service offline.</strong></p>
-            {error && <p>{error}</p>}
-            <button
-              type="button"
-              className="ux-button"
-              data-primary="true"
-              onClick={async () => {
-                setStarting(true)
-                const b = await startLocalBenchService()
-                setStarting(false)
-                if (b.ok) await refreshService(true, false)
-                else setError(b.error || 'Start failed')
-              }}
-            >
-              Start Benchmark Service
-            </button>
-          </div>
         )}
       </div>
 
-      {/* Real-World Data Bridge */}
+      {/* 2. Collapsible Real-World Data Bridge */}
       {selectedEnv && (
         <WorldContextSelector
+          sectionNumber="2."
           environmentId={selectedEnv.id}
           boundsWgs84={selectedEnv.boundsWgs84}
           value={worldContext}
           onChange={setWorldContext}
           onPreviewChange={setWorldPreview}
           onNotice={onNotice}
+          collapsible
         />
       )}
 
-      {/* 2. Monte Carlo Debris Probability Contours */}
+      {/* Workflow Sub-Tabs: Monte Carlo vs AI Leaderboard */}
       {selectedEnv && (
-        <div className="map-card">
-          <div className="map-panel-section-head">
-            <h3>2. Monte Carlo Debris Risk Map</h3>
-          </div>
-          <label className="block">
-            <span>Verified biome</span>
-            <select
-              className="atlas-field"
-              value={selectedEnv.id}
-              onChange={(e) => {
-                const next = envs.find((x) => x.id === e.target.value)
-                if (!next) return
-                setEnvId(next.id)
-                setPoint(next.centerLonLat)
-                setMcResult(null)
-                onFitBounds(next.boundsWgs84)
-              }}
-            >
-              {envs.map((env) => (
-                <option key={env.id} value={env.id}>{env.title}</option>
-              ))}
-            </select>
-          </label>
-          <div className="flex flex-wrap gap-1.5">
+        <>
+          <div className="map-subtabs" role="tablist" aria-label="Benchmark workflow mode">
             <button
               type="button"
-              className="ux-button"
-              data-primary={pickingPoint ? 'true' : undefined}
-              onClick={() => onSetPickingPoint(!pickingPoint)}
+              role="tab"
+              aria-selected={activeTab === 'mc'}
+              onClick={() => setActiveTab('mc')}
             >
-              {pickingPoint ? 'Click Map for Intercept…' : 'Pick Intercept Point'}
+              Monte Carlo Risk
             </button>
-            <button type="button" className="ux-button" onClick={() => onFitBounds(selectedEnv.boundsWgs84)}>
-              Zoom Biome
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'leaderboard'}
+              onClick={() => {
+                setActiveTab('leaderboard')
+                onSetPickingPoint(false)
+              }}
+            >
+              AI Leaderboard
             </button>
           </div>
-          <div className="grid grid-cols-2 gap-2">
-            <label className="block">
-              <span>Intercept AGL (m)</span>
-              <input type="number" className="atlas-field font-mono" value={interceptAglM} onChange={(e) => setInterceptAglM(Number(e.target.value) || 500)} />
-            </label>
-            <label className="block">
-              <span>Threat Speed (m/s)</span>
-              <input type="number" className="atlas-field font-mono" min={30} max={900} step={15} value={threatSpeedMps} onChange={(e) => setThreatSpeedMps(Number(e.target.value) || 125)} />
-            </label>
-            <label className="block">
-              <span>Ensemble Trials (N)</span>
-              <input type="number" className="atlas-field font-mono" min={20} max={300} step={20} value={trials} onChange={(e) => setTrials(Number(e.target.value) || 120)} />
-            </label>
-            <label className="block">
-              <span>Wind Uncertainty σ (m/s)</span>
-              <input type="number" className="atlas-field font-mono" min={0.5} max={15} step={0.5} value={windSigma} onChange={(e) => setWindSigma(Number(e.target.value) || 3.5)} />
-            </label>
-            <label className="block col-span-2">
-              <span>Crosswind +East (m/s)</span>
-              <input type="number" className="atlas-field font-mono" value={windAddE} onChange={(e) => setWindAddE(Number(e.target.value) || 0)} />
-            </label>
-          </div>
-          <button
-            type="button"
-            className="ux-button w-full justify-center"
-            data-primary="true"
-            disabled={!health || mcBusy}
-            onClick={() => void handleRunMC()}
-          >
-            <LayoutGridIcon className="size-4" />
-            {mcBusy ? 'Integrating Monte Carlo Ensemble…' : 'Compute 2D Probability Risk Contours'}
-          </button>
 
-          {mcResult && (
-            <div className="space-y-1.5 pt-2 border-t border-slate-300/40 text-xs">
-              <div className="font-mono text-[11px]">
-                <strong>{mcResult.totalTrajectories.toLocaleString()}</strong> trajectories in {mcResult.elapsedS}s · Drift{' '}
-                <strong>{mcResult.meanDriftM}m</strong>
+          {activeTab === 'mc' ? (
+            <div className="map-card">
+              <div className="map-panel-section-head">
+                <h3>3. Monte Carlo Debris Risk</h3>
+                <button
+                  type="button"
+                  className="ux-button sim-action-btn"
+                  onClick={() => onFitBounds(selectedEnv.boundsWgs84)}
+                >
+                  Fit
+                </button>
               </div>
-              <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px]">
-                <div className="rounded border border-slate-300/60 p-1.5">
-                  <div className="ux-muted text-[10px]">Bldg Hits (Mean / P95)</div>
-                  <strong>{mcResult.buildingHits.mean} / {mcResult.buildingHits.p95}</strong>
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  className="ux-button sim-place-btn flex-1"
+                  aria-pressed={pickingPoint}
+                  data-primary={pickingPoint || undefined}
+                  onClick={() => onSetPickingPoint(!pickingPoint)}
+                >
+                  <i className="sim-place-dot" style={{ background: SIM_LEGEND_COLORS.threat }} aria-hidden="true" />
+                  <span>{pickingPoint ? 'Click Map for Point…' : 'Pick Intercept Point'}</span>
+                </button>
+                {point && (
+                  <span className="font-mono text-[11px] ux-muted shrink-0">
+                    {point[1].toFixed(3)}°, {point[0].toFixed(3)}°
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block">
+                  <span>Intercept AGL (m)</span>
+                  <NumericInput min={20} max={10000} integer value={interceptAglM} onCommit={setInterceptAglM} />
+                </label>
+                <label className="block">
+                  <span>Threat Speed (m/s)</span>
+                  <NumericInput min={30} max={900} value={threatSpeedMps} onCommit={setThreatSpeedMps} />
+                </label>
+                <label className="block">
+                  <span>Heading (°)</span>
+                  <NumericInput min={0} max={359} integer value={threatHeadingDeg} onCommit={setThreatHeadingDeg} />
+                </label>
+                <label className="block">
+                  <span>Ensemble Trials (N)</span>
+                  <NumericInput min={20} max={300} integer value={trials} onCommit={setTrials} />
+                </label>
+                <label className="block" title="Standard deviation of wind speed uncertainty across Monte Carlo runs">
+                  <span>Wind σ (m/s)</span>
+                  <NumericInput min={0.5} max={15} value={windSigma} onCommit={setWindSigma} />
+                </label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <label className="block">
+                    <span>+East</span>
+                    <NumericInput min={-40} max={40} value={windAddE} onCommit={setWindAddE} />
+                  </label>
+                  <label className="block">
+                    <span>+North</span>
+                    <NumericInput min={-40} max={40} value={windAddN} onCommit={setWindAddN} />
+                  </label>
                 </div>
-                <div className="rounded border border-slate-300/60 p-1.5">
-                  <div className="ux-muted text-[10px]">WorldPop (Mean / P95)</div>
-                  <strong>~{mcResult.populationExposed.mean} / ~{mcResult.populationExposed.p95}</strong>
-                </div>
               </div>
-              <div className="text-[11px] ux-muted">
-                Risk footprint: ≥5% <strong>{mcResult.riskArea5PctKm2} km²</strong> · ≥20%{' '}
-                <strong>{mcResult.riskArea20PctKm2} km²</strong> · Peak P(hit){' '}
-                <strong>{Math.round(mcResult.maxCellHitProbability * 100)}%</strong>
-                {mcResult.windSigmaUsedMps != null ? ` · σ=${mcResult.windSigmaUsedMps} m/s` : ''}
-              </div>
-              {mcResult.airspaceDeconfliction && (
-                <div className="text-[11px]">
-                  Air/Sea Deconfliction:{' '}
-                  <strong
-                    className={
-                      mcResult.airspaceDeconfliction.warningLevel === 'HOLD_FIRE'
-                        ? 'text-rose-500'
-                        : mcResult.airspaceDeconfliction.warningLevel === 'ADVISORY'
-                          ? 'text-amber-500'
-                          : 'text-emerald-500'
-                    }
-                  >
-                    {mcResult.airspaceDeconfliction.warningLevel}
-                  </strong>
-                  {mcResult.airspaceDeconfliction.closestCallsign
-                    ? ` (${mcResult.airspaceDeconfliction.closestCallsign}${mcResult.airspaceDeconfliction.inReceptionGap ? ' · GAP' : ''})`
-                    : ''}
+
+              {mcResult && (
+                <div className="space-y-1.5 pt-2 border-t border-edge text-xs">
+                  <div className="font-mono text-[11px]">
+                    <strong>{mcResult.totalTrajectories.toLocaleString()}</strong> trajectories in {mcResult.elapsedS}s · Drift{' '}
+                    <strong>{mcResult.meanDriftM}m</strong>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px]">
+                    <div className="sim-metric-card">
+                      <div className="ux-muted text-[10px]">Bldg Hits (Mean / P95)</div>
+                      <strong>
+                        {mcResult.buildingHits.mean} / {mcResult.buildingHits.p95}
+                      </strong>
+                    </div>
+                    <div className="sim-metric-card">
+                      <div className="ux-muted text-[10px]">WorldPop (Mean / P95)</div>
+                      <strong>
+                        ~{mcResult.populationExposed.mean} / ~{mcResult.populationExposed.p95}
+                      </strong>
+                    </div>
+                  </div>
+                  <div className="text-[11px] ux-muted">
+                    Risk footprint: ≥5% <strong>{mcResult.riskArea5PctKm2} km²</strong> · ≥20%{' '}
+                    <strong>{mcResult.riskArea20PctKm2} km²</strong> · Peak P(hit){' '}
+                    <strong>{Math.round(mcResult.maxCellHitProbability * 100)}%</strong>
+                    {mcResult.windSigmaUsedMps != null ? ` · σ=${mcResult.windSigmaUsedMps} m/s` : ''}
+                  </div>
+                  {mcResult.airspaceDeconfliction && (
+                    <div className="text-[11px]">
+                      Air/Sea Deconfliction:{' '}
+                      <strong
+                        className={
+                          mcResult.airspaceDeconfliction.warningLevel === 'HOLD_FIRE'
+                            ? 'sim-metric-negative'
+                            : mcResult.airspaceDeconfliction.warningLevel === 'ADVISORY'
+                              ? 'sim-metric-warn'
+                              : 'sim-metric-positive'
+                        }
+                      >
+                        {mcResult.airspaceDeconfliction.warningLevel}
+                      </strong>
+                      {mcResult.airspaceDeconfliction.closestCallsign
+                        ? ` (${mcResult.airspaceDeconfliction.closestCallsign}${mcResult.airspaceDeconfliction.inReceptionGap ? ' · GAP' : ''})`
+                        : ''}
+                    </div>
+                  )}
+                  {mcResult.compoundRoadHazards && mcResult.compoundRoadHazards.hazardBlockedRoadKm > 0 && (
+                    <div className="text-[11px] sim-metric-warn">
+                      Compound Road Impact:{' '}
+                      <strong>{mcResult.compoundRoadHazards.hazardBlockedRoadKm.toFixed(2)} km</strong> hazard-closed ·
+                      detour +{Math.round(mcResult.compoundRoadHazards.compoundDetourDelayS)}s
+                    </div>
+                  )}
+                  {mcResult.surrogatePreview && (
+                    <div className="sim-metric-card sim-metric-card--accent text-[11px]">
+                      <strong>Debris Model ({mcResult.surrogatePreview.inferenceMs} ms):</strong> Drift{' '}
+                      {mcResult.surrogatePreview.driftDistanceM}m · Risk{' '}
+                      {Math.round(mcResult.surrogatePreview.riskScore * 100)}% · Urban{' '}
+                      {Math.round(mcResult.surrogatePreview.urbanExposureFraction * 100)}%
+                    </div>
+                  )}
                 </div>
               )}
-              {mcResult.compoundRoadHazards && mcResult.compoundRoadHazards.hazardBlockedRoadKm > 0 && (
-                <div className="text-[11px] text-amber-600 dark:text-amber-400">
-                  Compound Road Impact: <strong>{mcResult.compoundRoadHazards.hazardBlockedRoadKm.toFixed(2)} km</strong>{' '}
-                  hazard-closed · detour +{Math.round(mcResult.compoundRoadHazards.compoundDetourDelayS)}s
+            </div>
+          ) : (
+            <div className="map-card">
+              <div className="map-panel-section-head">
+                <h3>3. Multi-Biome AI Leaderboard</h3>
+                <div className="flex items-center gap-1">
+                  {([2, 4] as const).map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      className="ux-button sim-action-btn"
+                      data-primary={seedCount === n || undefined}
+                      aria-pressed={seedCount === n}
+                      onClick={() => setSeedCount(n)}
+                    >
+                      {n} seeds
+                    </button>
+                  ))}
                 </div>
-              )}
-              {mcResult.surrogatePreview && (
-                <div className="rounded border border-sky-400/40 bg-sky-500/10 p-1.5 text-[11px]">
-                  <strong>ML Surrogate ({mcResult.surrogatePreview.inferenceMs} ms):</strong> Drift{' '}
-                  {mcResult.surrogatePreview.driftDistanceM}m · Risk{' '}
-                  {Math.round(mcResult.surrogatePreview.riskScore * 100)}% · Urban{' '}
-                  {Math.round(mcResult.surrogatePreview.urbanExposureFraction * 100)}%
+              </div>
+              {leaderboard && Array.isArray(leaderboard.leaderboard) && leaderboard.leaderboard.length > 0 ? (
+                <div className="space-y-1.5 text-xs">
+                  <p className="ux-muted text-[11px]">
+                    Biomes: {(leaderboard.biomes ?? []).join(', ')} · {(leaderboard.seeds ?? []).length} seeds ·{' '}
+                    {leaderboard.elapsedS}s
+                  </p>
+                  <div className="space-y-1 font-mono text-[11px]">
+                    {leaderboard.leaderboard.map((row, idx) => (
+                      <div
+                        key={row.policy}
+                        className={`sim-metric-card space-y-0.5 ${idx === 0 ? 'sim-metric-card--positive' : ''}`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <strong>
+                            #{idx + 1} {row.policy.replace('_', ' ')}
+                          </strong>
+                          <strong className={idx === 0 ? 'sim-metric-positive' : ''}>{row.meanCompositeScore} pts</strong>
+                        </div>
+                        <div className="ux-muted text-[10px]">
+                          Kill {row.meanDefenseSuccessPct}% · {row.meanLeakers} leak · ${row.meanCostKUsd}k ·{' '}
+                          {row.meanDecoyWaste} decoy · {row.totalAirspaceViolations} air viol
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
+              ) : (
+                <p className="ux-muted text-xs">
+                  No saved benchmark scorecard yet. Click <strong>Re-Run Suite</strong> below to benchmark Greedy vs WTA
+                  vs AI Policy.
+                </p>
               )}
             </div>
           )}
-        </div>
-      )}
 
-      {/* 3. Multi-Biome AI WTA Leaderboard */}
-      <div className="map-card">
-        <div className="map-panel-section-head">
-          <h3>3. Multi-Biome AI WTA Leaderboard</h3>
-          <button
-            type="button"
-            className="ux-button"
-            disabled={!health || benchBusy}
-            onClick={() => void handleRunBenchmark()}
-          >
-            {benchBusy ? 'Running…' : 'Re-Run Suite'}
-          </button>
-        </div>
-        {error && <p className="ux-notice text-xs" role="alert">{error}</p>}
-        {leaderboard ? (
-          <div className="space-y-1.5 text-xs">
-            <p className="ux-muted text-[11px]">
-              Biomes: {leaderboard.biomes.join(', ')} · {leaderboard.seeds.length} seeds · {leaderboard.elapsedS}s
-            </p>
-            <div className="space-y-1 font-mono text-[11px]">
-              {leaderboard.leaderboard.map((row, idx) => (
-                <div
-                  key={row.policy}
-                  className="rounded border border-slate-300/60 p-2 space-y-0.5"
-                  style={idx === 0 ? { borderColor: '#10b981', background: 'rgba(16,185,129,0.08)' } : undefined}
-                >
-                  <div className="flex items-center justify-between">
-                    <strong>#{idx + 1} {row.policy.replace('_', ' ')}</strong>
-                    <strong className={idx === 0 ? 'text-emerald-700' : ''}>{row.meanCompositeScore} pts</strong>
-                  </div>
-                  <div className="ux-muted text-[10px]">
-                    Kill {row.meanDefenseSuccessPct}% · {row.meanLeakers} leak · ${row.meanCostKUsd}k · {row.meanDecoyWaste} decoy · {row.totalAirspaceViolations} air viol
-                  </div>
+          {/* Sticky Execute Bar */}
+          <div className="sim-sticky-footer space-y-2">
+            {health && error && (
+              <p className="ux-notice text-xs" role="alert">
+                {error}
+              </p>
+            )}
+            {activeTab === 'mc' ? (
+              <>
+                <div className="flex items-center justify-between gap-2 text-[11px] ux-muted font-mono">
+                  <span className="truncate">
+                    {trials} trials · {interceptAglM}m · hdg {threatHeadingDeg}° · σ{windSigma}
+                  </span>
                 </div>
-              ))}
-            </div>
+                <button
+                  type="button"
+                  className="ux-button w-full justify-center"
+                  data-primary="true"
+                  disabled={!health || mcBusy || !point}
+                  onClick={() => void handleRunMC()}
+                >
+                  <LayoutGridIcon className="size-4" />
+                  <span>{mcBusy ? 'Integrating Ensemble…' : 'Compute 2D Risk Contours'}</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="flex items-center justify-between gap-2 text-[11px] ux-muted font-mono">
+                  <span className="truncate">
+                    {Math.min(3, envs.length)} {Math.min(3, envs.length) === 1 ? 'biome' : 'biomes'} · {seedCount} seeds · Greedy / WTA / AI
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="ux-button w-full justify-center"
+                  data-primary="true"
+                  disabled={!health || benchBusy}
+                  onClick={() => void handleRunBenchmark()}
+                >
+                  <LayoutGridIcon className="size-4" />
+                  <span>{benchBusy ? 'Running Benchmark Suite…' : 'Re-Run AI Benchmark Suite'}</span>
+                </button>
+              </>
+            )}
           </div>
-        ) : (
-          <p className="ux-muted text-xs">No saved benchmark scorecard yet. Click "Re-Run Suite" to benchmark Greedy vs WTA vs AI Policy.</p>
-        )}
-      </div>
+        </>
+      )}
     </div>
   )
 }

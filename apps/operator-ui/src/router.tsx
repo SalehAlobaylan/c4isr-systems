@@ -203,9 +203,13 @@ const routeTree = rootRoute.addChildren([
   scenariosRoute,
 ])
 
+import { NotFoundPage, RouteErrorFallback } from '@/components/shared/AppErrorBoundary'
+
 export const router = createRouter({
   routeTree,
   defaultPreload: 'intent',
+  defaultErrorComponent: RouteErrorFallback,
+  defaultNotFoundComponent: NotFoundPage,
 })
 
 declare module '@tanstack/react-router' {

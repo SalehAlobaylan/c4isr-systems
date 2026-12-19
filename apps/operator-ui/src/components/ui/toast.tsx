@@ -43,7 +43,10 @@ export function ToastViewport() {
   if (toasts.length === 0) return null
 
   return (
-    <div className="pointer-events-none fixed right-4 bottom-4 z-[90] flex w-[min(92vw,400px)] flex-col gap-2">
+    <div
+      className="pointer-events-none fixed right-4 z-[90] flex w-[min(92vw,360px)] flex-col gap-2"
+      style={{ bottom: '68px' }}
+    >
       {toasts.map((toast) => (
         <div
           key={toast.id}

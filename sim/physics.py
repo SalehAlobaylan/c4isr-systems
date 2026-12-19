@@ -204,6 +204,9 @@ def simulate_interceptor_pursuit(
 
     out_samples: list[TrajectorySample] = []
     min_miss_m = float("inf")
+    prev_pos = pos.copy()
+    prev_t = liftoff_s
+    prev_ts_pos = threat_samples[start_idx].pos.copy()
 
     for i in range(start_idx, len(threat_samples)):
         ts = threat_samples[i]
@@ -215,24 +218,52 @@ def simulate_interceptor_pursuit(
         min_miss_m = min(min_miss_m, dist)
         out_samples.append(TrajectorySample(t_s=ts.t_s, pos=pos.copy(), vel=vel.copy(), active=True))
 
-        # Adaptive fuze check accounts for high closing speed (e.g. ballistic/cruise intercepts)
+        # Continuous closest-point-of-approach (CPA) over [prev_t, ts.t_s] prevents high-speed
+        # tunneling without artificially inflating the proximity fuze radius.
+        hit_now = False
+        hit_t = ts.t_s
+        hit_pos = ts.pos.copy()
+        hit_dist = dist
+        if i > start_idx:
+            d0 = prev_ts_pos - prev_pos
+            d1 = ts.pos - pos
+            seg = d1 - d0
+            seg_len2 = float(np.dot(seg, seg))
+            if seg_len2 > 1e-9:
+                alpha = float(np.clip(-np.dot(d0, seg) / seg_len2, 0.0, 1.0))
+            else:
+                alpha = 1.0
+            cpa_vec = d0 + alpha * seg
+            cpa_dist = float(np.linalg.norm(cpa_vec))
+            min_miss_m = min(min_miss_m, cpa_dist)
+            if cpa_dist <= site.proximity_fuze_m:
+                hit_now = True
+                hit_dist = cpa_dist
+                hit_t = prev_t + alpha * (ts.t_s - prev_t)
+                hit_pos = prev_ts_pos + alpha * (ts.pos - prev_ts_pos)
+        elif dist <= site.proximity_fuze_m:
+            hit_now = True
+
         rel_speed = float(np.linalg.norm(ts.vel - vel))
-        step_fuze = max(site.proximity_fuze_m, rel_speed * dt_s * 0.6)
-        if dist <= step_fuze:
+        if hit_now:
             return {
                 "intercepted": True,
-                "interceptTimeS": round(ts.t_s, 3),
+                "interceptTimeS": round(hit_t, 3),
                 "interceptIndex": i,
-                "interceptPosEnu": ts.pos.copy(),
+                "interceptPosEnu": hit_pos,
                 "threatVelEnu": ts.vel.copy(),
                 "interceptorVelEnu": vel.copy(),
                 "closingSpeedMps": round(rel_speed, 1),
-                "missDistanceM": round(dist, 2),
+                "missDistanceM": round(hit_dist, 2),
                 "launchTimeS": round(launch_time_s, 3),
                 "liftoffTimeS": round(liftoff_s, 3),
-                "flightDurationS": round(ts.t_s - liftoff_s, 3),
+                "flightDurationS": round(max(0.0, hit_t - liftoff_s), 3),
                 "samples": out_samples,
             }
+
+        prev_pos = pos.copy()
+        prev_t = ts.t_s
+        prev_ts_pos = ts.pos.copy()
 
         if float(np.linalg.norm(pos - launch_pos)) > site.max_range_m * 1.18:
             return {

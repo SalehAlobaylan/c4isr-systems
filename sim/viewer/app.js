@@ -441,6 +441,7 @@ async function init() {
   let threatLineCoords = [], intLineCoords = [];
   let fragMeshes = [];
   let impactMeshes = [];
+  let firstRoadBarrierS = Infinity;
   let obsDotObjects = [];
   let civilianActors = [];
   let pickableObjects = [];
@@ -945,6 +946,7 @@ async function init() {
 
     fragMeshes = [];
     impactMeshes = [];
+    firstRoadBarrierS = Infinity;
     obsDotObjects = [];
     pickableObjects = [];
 
@@ -1213,9 +1215,8 @@ async function init() {
       layerGroups.shrapnel.add(buildEllipseLine(tr.shrapnel.footprint, 0xffca63, false));
 
       // Instanced municipal road barriers & cones at road shrapnel impact locations
-      const roadSites = tr.shrapnel.impacts
-        .filter((imp) => imp.category === 'road' && Array.isArray(imp.enu))
-        .map((imp) => ({ enu: imp.enu }));
+      const roadImpacts = tr.shrapnel.impacts.filter((imp) => imp.category === 'road' && Array.isArray(imp.enu));
+      const roadSites = roadImpacts.map((imp) => ({ enu: imp.enu }));
       if (roadSites.length > 0) {
         const dustVis = Number(replay.atmosphere?.visibilityKm ?? 15);
         const variant = dustVis < 5 ? 'municipal_barrier_dusty' : 'municipal_barrier_clean';
@@ -1223,13 +1224,18 @@ async function init() {
           simAssets.buildInstancedRoadBarriers(roadSites, { variant, enuToThree })
         );
       }
-      const hazDebrisSites = tr.shrapnel.impacts
-        .filter((imp) => imp.hazardous && Array.isArray(imp.enu))
-        .map((imp) => ({ enu: imp.enu }));
+      const hazDebrisImpacts = tr.shrapnel.impacts.filter((imp) => imp.hazardous && Array.isArray(imp.enu));
+      const hazDebrisSites = hazDebrisImpacts.map((imp) => ({ enu: imp.enu }));
       if (hazDebrisSites.length > 0) {
         layerGroups.roadBarriers.add(
           simAssets.buildInstancedDebrisClusters(hazDebrisSites, { enuToThree })
         );
+      }
+      const barrierImpactTimes = [...roadImpacts, ...hazDebrisImpacts]
+        .map((imp) => tr.intercept.interceptTimeS + Number(imp.tAfterInterceptS ?? 0))
+        .filter((val) => Number.isFinite(val));
+      if (barrierImpactTimes.length > 0) {
+        firstRoadBarrierS = Math.min(...barrierImpactTimes);
       }
     }
 
@@ -1406,7 +1412,12 @@ async function init() {
         else break;
       }
       losLine.visible = true;
-      losLine.geometry.setFromPoints([radarPos, th.pos]);
+      const losPosAttr = losLine.geometry.getAttribute('position');
+      if (losPosAttr && losPosAttr.count >= 2) {
+        losPosAttr.setXYZ(0, radarPos.x, radarPos.y, radarPos.z);
+        losPosAttr.setXYZ(1, th.pos.x, th.pos.y, th.pos.z);
+        losPosAttr.needsUpdate = true;
+      }
       losLine.material.color.setHex(clear ? 0x58d5ff : 0xff3b5c);
 
       if (followMode === 'threat') {
@@ -1490,12 +1501,15 @@ async function init() {
         }
       }
       for (const im of impactMeshes) im.mesh.visible = t >= im.impactAtS;
+      const barrierToggle = document.getElementById('tog-road-barriers');
+      layerGroups.roadBarriers.visible = (barrierToggle ? barrierToggle.checked : true) && t >= firstRoadBarrierS;
     } else {
       for (const fm of fragMeshes) {
         fm.mesh.visible = false;
         fm.line.geometry.setDrawRange(0, 0);
       }
       for (const im of impactMeshes) im.mesh.visible = false;
+      layerGroups.roadBarriers.visible = false;
     }
 
     let phase = tr ? 'Threat Approaching' : 'Monitoring Airspace (Observation Only)';

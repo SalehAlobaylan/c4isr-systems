@@ -66,17 +66,21 @@ function RootDirectionProvider({ children }: { children: ReactNode }) {
   return <DirectionProvider direction={direction}>{children}</DirectionProvider>
 }
 
+import { AppErrorBoundary } from '@/components/shared/AppErrorBoundary'
+
 const rootElement = document.getElementById('root')
 if (!rootElement) throw new Error('Root element #root not found')
 
 createRoot(rootElement).render(
   <StrictMode>
     <RootDirectionProvider>
-      <WorkspaceProvider>
-        <RealtimeProvider>
-          <RouterProvider router={router} />
-        </RealtimeProvider>
-      </WorkspaceProvider>
+      <AppErrorBoundary>
+        <WorkspaceProvider>
+          <RealtimeProvider>
+            <RouterProvider router={router} />
+          </RealtimeProvider>
+        </WorkspaceProvider>
+      </AppErrorBoundary>
     </RootDirectionProvider>
   </StrictMode>,
 )

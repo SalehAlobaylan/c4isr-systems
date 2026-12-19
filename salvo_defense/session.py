@@ -35,7 +35,7 @@ from .contracts import BATTERY_TIER_SPECS, SCOPE_EXERCISE_OBSERVATION, SalvoScen
 from .engine import _InterceptorFlight, _match_track_to_truth
 from .fusion import MultiSensorNetwork, MultiTrackFusionEngine, SensorDetection
 from .raid import ThreatTruth, build_raid_truth
-from .wta import BatteryRuntime, choose_assignments, load_ai_wta_model
+from .wta import BatteryRuntime, choose_assignments, estimate_pk, load_ai_wta_model, predict_intercept
 
 
 class SalvoStepSession:
@@ -254,8 +254,17 @@ class SalvoStepSession:
                     self.disabled_batteries.add(bid)
         elif kind == "PRIORITIZE_TRACK":
             tid = str(payload.get("trackId") or "")
-            if tid and tid not in self.priority_tracks:
-                self.priority_tracks.insert(0, tid)
+            if tid:
+                if "enabled" in payload:
+                    if payload["enabled"]:
+                        if tid not in self.priority_tracks:
+                            self.priority_tracks.insert(0, tid)
+                    else:
+                        self.priority_tracks = [x for x in self.priority_tracks if x != tid]
+                elif tid in self.priority_tracks:
+                    self.priority_tracks = [x for x in self.priority_tracks if x != tid]
+                else:
+                    self.priority_tracks.insert(0, tid)
         elif kind == "ENGAGE_TRACK":
             tid = str(payload.get("trackId") or "")
             if tid:
@@ -270,7 +279,14 @@ class SalvoStepSession:
             }
         )
 
-    def _launch_interceptor(self, batt: BatteryRuntime, track_id: str, aim_enu: np.ndarray) -> bool:
+    def _launch_interceptor(
+        self,
+        batt: BatteryRuntime,
+        track_id: str,
+        aim_enu: np.ndarray,
+        *,
+        pk: float | None = None,
+    ) -> bool:
         t_s = self.virtual_time_s
         if batt.id in self.disabled_batteries or not batt.is_ready(t_s):
             return False
@@ -286,6 +302,7 @@ class SalvoStepSession:
         init_dir = aim_enu - batt.pos_enu
         dn = max(float(np.linalg.norm(init_dir)), 1.0)
         spd = float(batt.resolved["speedMps"])
+        eff_pk = float(pk) if pk is not None else estimate_pk(batt, trk, dn, aim_enu, self.env)
         flt = _InterceptorFlight(
             id=f"int_{self.next_int_seq:03d}",
             battery_id=batt.id,
@@ -296,7 +313,7 @@ class SalvoStepSession:
             pos=batt.pos_enu.copy(),
             vel=(init_dir / dn) * spd,
             speed_mps=spd,
-            pk=float(batt.resolved["pkBase"]),
+            pk=eff_pk,
             cost_k_usd=float(batt.resolved["costKUsd"]),
             aim_enu=aim_enu.copy(),
         )
@@ -319,29 +336,35 @@ class SalvoStepSession:
         if trk is None:
             return
         t_s = self.virtual_time_s
-        pred_pos = trk.predict(t_s + 2.0)
-        air_chk = check_airspace_deconfliction(self.civilian_tracks, pred_pos, t_s + 2.0)
-        if not air_chk["safe"]:
-            self.operator_events.append(
-                {
-                    "tS": round(t_s, 2),
-                    "kind": "airspace_hold_fire",
-                    "trackId": track_id,
-                    "callsign": air_chk.get("closestCallsign"),
-                }
-            )
-            return
         candidates = []
+        airspace_blocked_callsign: str | None = None
         for batt in self.batteries:
             if batt.id in self.disabled_batteries or not batt.is_ready(t_s):
                 continue
-            d = float(np.linalg.norm(pred_pos - batt.pos_enu))
-            if float(batt.resolved["minRangeM"]) <= d <= float(batt.resolved["maxRangeM"]):
-                candidates.append((float(batt.resolved["costKUsd"]), d, batt))
+            pred = predict_intercept(trk, batt, t_s)
+            if pred is None:
+                continue
+            t_int, p_int, dist_m = pred
+            air_chk = check_airspace_deconfliction(self.civilian_tracks, p_int, t_int)
+            if not air_chk["safe"]:
+                airspace_blocked_callsign = air_chk.get("closestCallsign")
+                continue
+            pk = estimate_pk(batt, trk, dist_m, p_int, self.env)
+            candidates.append((float(batt.resolved["costKUsd"]), dist_m, batt, p_int, pk))
         if not candidates:
+            if airspace_blocked_callsign is not None:
+                self.operator_events.append(
+                    {
+                        "tS": round(t_s, 2),
+                        "kind": "airspace_hold_fire",
+                        "trackId": track_id,
+                        "callsign": airspace_blocked_callsign,
+                    }
+                )
             return
         candidates.sort(key=lambda x: (x[0], x[1]))
-        self._launch_interceptor(candidates[0][2], track_id, pred_pos)
+        _, _, best_batt, best_aim, best_pk = candidates[0]
+        self._launch_interceptor(best_batt, track_id, best_aim, pk=best_pk)
 
     def _step_one_tick(self) -> None:
         if self.completed or self.stopped:
@@ -413,22 +436,30 @@ class SalvoStepSession:
                 desired_dir = flt.aim_enu - flt.pos
                 dist = float(np.linalg.norm(desired_dir))
 
+            prev_flt_pos = flt.pos.copy()
             d_norm = float(np.linalg.norm(desired_dir))
             if d_norm > 1e-3:
                 flt.vel = (desired_dir / d_norm) * flt.speed_mps
             step_move = flt.speed_mps * self.dt_s
             flt.pos = flt.pos + flt.vel * self.dt_s
+            t_next = round(t_s + self.dt_s, 3)
 
             hit_now = False
             if target_th is not None:
-                t_pos_after, _, _ = target_th.state_at(t_s)
-                if float(np.linalg.norm(t_pos_after - flt.pos)) <= max(35.0, step_move * 0.95):
+                t_pos_after, _, _ = target_th.state_at(t_next)
+                d0 = t_pos - prev_flt_pos
+                d1 = t_pos_after - flt.pos
+                seg = d1 - d0
+                seg_len2 = float(np.dot(seg, seg))
+                alpha = float(np.clip(-np.dot(d0, seg) / seg_len2, 0.0, 1.0)) if seg_len2 > 1e-9 else 1.0
+                cpa_dist = float(np.linalg.norm(d0 + alpha * seg))
+                if cpa_dist <= 35.0:
                     hit_now = True
-                    flt.pos = t_pos_after.copy()
-            elif dist <= max(40.0, step_move) or (t_s - flt.launch_s > 40.0):
+                    flt.pos = t_pos + alpha * (t_pos_after - t_pos)
+            elif dist <= max(40.0, step_move):
                 flt.active = False
                 flt.outcome = "expired"
-                flt.end_s = t_s
+                flt.end_s = t_next
                 self.batt_by_id[flt.battery_id].active_interceptors = max(
                     0, self.batt_by_id[flt.battery_id].active_interceptors - 1
                 )
@@ -436,7 +467,7 @@ class SalvoStepSession:
 
             if hit_now and target_th is not None:
                 flt.active = False
-                flt.end_s = t_s
+                flt.end_s = t_next
                 batt = self.batt_by_id[flt.battery_id]
                 batt.active_interceptors = max(0, batt.active_interceptors - 1)
                 if float(self.rng_pk.random()) <= flt.pk:
@@ -446,6 +477,13 @@ class SalvoStepSession:
                     del self.alive_threats[target_th.id]
                 else:
                     flt.outcome = "miss"
+            elif t_s - flt.launch_s > 40.0:
+                flt.active = False
+                flt.outcome = "expired"
+                flt.end_s = t_next
+                self.batt_by_id[flt.battery_id].active_interceptors = max(
+                    0, self.batt_by_id[flt.battery_id].active_interceptors - 1
+                )
 
         # 4. Query automated WTA every 0.5 s unless HOLD_FIRE is active
         if not self.hold_fire and self.tick % max(1, int(round(0.5 / self.dt_s))) == 0 and self.last_tracks:
@@ -467,9 +505,15 @@ class SalvoStepSession:
                     policy=self.policy,
                     surrogate=self.surrogate,
                     ai_weights=self.ai_weights,
+                    priority_tracks=self.priority_tracks,
                 )
                 for fo in fire_orders:
-                    self._launch_interceptor(self.batt_by_id[fo.battery_id], fo.track_id, fo.predicted_intercept_enu)
+                    self._launch_interceptor(
+                        self.batt_by_id[fo.battery_id],
+                        fo.track_id,
+                        fo.predicted_intercept_enu,
+                        pk=fo.predicted_pk,
+                    )
 
         self.tick += 1
         if self.tick >= self.n_steps or (len(self.alive_threats) == 0 and not any(f.active for f in self.interceptors)):
@@ -600,6 +644,7 @@ class SalvoStepSession:
             "stopped": self.stopped,
             "policy": self.policy,
             "holdFire": self.hold_fire,
+            "priorityTracks": list(self.priority_tracks),
             "viewScope": SCOPE_EXERCISE_OBSERVATION,
             "worldMode": self.world_context.mode,
             "worldLedgerCount": len(self.world_context_ledger),

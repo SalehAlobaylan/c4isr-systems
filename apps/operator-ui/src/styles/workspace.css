@@ -48,6 +48,10 @@
   .workspace-connection { white-space:nowrap; color:var(--emad-text-secondary); }
   .workspace-connection:before { content:''; display:inline-block; width:6px; height:6px; background:var(--emad-status-caution); border-radius:50%; margin-right:6px; }
   .workspace-connection[data-connected=true]:before { background:var(--emad-signal-teal); }
+  .workspace-connection--compact { display:inline-flex; align-items:center; padding:2px 7px; border-radius:999px; background:var(--emad-surface-nav-raised); border:1px solid var(--emad-border-nav-subtle); color:var(--emad-text-on-dark); font-family:var(--emad-font-mono); font-size:10px; font-weight:600; letter-spacing:0.06em; }
+  .workspace-connection--compact[data-connected=true]:before { background:var(--emad-energized-lime); }
+  .workspace-switching-pill { padding:2px 8px; border-radius:999px; background:var(--emad-surface-nav-raised); color:var(--emad-energized-lime); font-size:11px; font-weight:500; white-space:nowrap; }
+  .workspace-reauth-banner { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; padding:8px 16px; background:var(--emad-wash-caution); color:var(--emad-text-primary); border-bottom:1px solid var(--emad-status-caution); font-size:13px; font-weight:500; }
   .workspace-more { position:relative; }
   .workspace-more summary { cursor:pointer; min-height:36px; display:flex; align-items:center; }
   .workspace-more nav { position:absolute; right:0; top:36px; width:230px; display:grid; padding:8px; background:var(--emad-surface-panel); border:1px solid var(--emad-border-subtle); border-radius:8px; box-shadow:0 10px 30px #182b3620; z-index:60; }

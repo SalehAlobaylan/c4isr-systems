@@ -287,14 +287,14 @@ class MultiTrackFusionEngine:
         # Greedy global nearest-neighbor association across active tracks
         for det in detections:
             best_tid: str | None = None
-            best_dist = self.gate_m
+            best_dist = float("inf")
             for tid, trk in self.tracks.items():
-                dt = max(0.0, det.sample_s - trk.last_update_s)
-                pred = trk.pos + dt * trk.vel
+                dt_assoc = det.sample_s - trk.last_update_s
+                pred = trk.pos + dt_assoc * trk.vel
                 d = float(np.linalg.norm(det.pos_enu - pred))
-                # Expand gate slightly for brand-new 1-hit tracks without velocity estimate yet
+                # Expand gate for brand-new 1-hit tracks without a velocity estimate yet
                 eff_gate = self.gate_m * (1.55 if trk.hits == 1 else 1.0)
-                if d < best_dist and d < eff_gate:
+                if d < eff_gate and d < best_dist:
                     best_dist = d
                     best_tid = tid
 
@@ -321,33 +321,55 @@ class MultiTrackFusionEngine:
                 self.tracks[tid] = trk
             else:
                 trk = self.tracks[best_tid]
-                dt = max(0.05, det.sample_s - trk.last_update_s)
-                # 6-state constant-velocity Kalman predict + update
-                F = np.eye(6, dtype=np.float64)
-                F[0, 3] = F[1, 4] = F[2, 5] = dt
-                q = 120.0 * dt
-                Q = np.diag([q * dt * dt, q * dt * dt, q * dt * dt, q, q, q])
-                x_pred = F @ trk.state
-                P_pred = F @ trk.cov @ F.T + Q
-
+                raw_dt = det.sample_s - trk.last_update_s
                 H = np.zeros((3, 6), dtype=np.float64)
                 H[0, 0] = H[1, 1] = H[2, 2] = 1.0
                 r_var = 450.0 if det.sensor_type == "radar" else (240.0 if det.sensor_type == "eo_ir" else 3600.0)
                 R = np.eye(3, dtype=np.float64) * r_var
 
-                y = det.pos_enu - H @ x_pred
-                S = H @ P_pred @ H.T + R
-                K = P_pred @ H.T @ np.linalg.inv(S)
-
-                # Bootstrap velocity cleanly on hit #2
-                if trk.hits == 1 and dt >= 0.15:
-                    trk.state = np.concatenate((det.pos_enu, (det.pos_enu - trk.pos) / dt))
-                    trk.cov = (np.eye(6) - K @ H) @ P_pred
-                else:
+                if raw_dt < -1e-6:
+                    # Out-of-order delayed detection (e.g. acoustic arriving after EO/IR):
+                    # retrodict position to det.sample_s without regressing last_update_s or corrupting velocity.
+                    x_pred = trk.state.copy()
+                    P_pred = trk.cov.copy()
+                    expected_pos = trk.pos + raw_dt * trk.vel
+                    y = det.pos_enu - expected_pos
+                    S = H @ P_pred @ H.T + R * 2.0
+                    K = P_pred @ H.T @ np.linalg.inv(S)
                     trk.state = x_pred + K @ y
                     trk.cov = (np.eye(6) - K @ H) @ P_pred
+                elif raw_dt <= 1e-6:
+                    # Simultaneous multi-sensor hit at the exact same sample timestamp: pure zero-dt update.
+                    x_pred = trk.state.copy()
+                    P_pred = trk.cov.copy()
+                    y = det.pos_enu - H @ x_pred
+                    S = H @ P_pred @ H.T + R
+                    K = P_pred @ H.T @ np.linalg.inv(S)
+                    trk.state = x_pred + K @ y
+                    trk.cov = (np.eye(6) - K @ H) @ P_pred
+                else:
+                    # Forward 6-state constant-velocity Kalman predict + update
+                    dt = raw_dt
+                    F = np.eye(6, dtype=np.float64)
+                    F[0, 3] = F[1, 4] = F[2, 5] = dt
+                    q = 120.0 * dt
+                    Q = np.diag([q * dt * dt, q * dt * dt, q * dt * dt, q, q, q])
+                    x_pred = F @ trk.state
+                    P_pred = F @ trk.cov @ F.T + Q
 
-                trk.last_update_s = det.sample_s
+                    y = det.pos_enu - H @ x_pred
+                    S = H @ P_pred @ H.T + R
+                    K = P_pred @ H.T @ np.linalg.inv(S)
+
+                    # Bootstrap velocity cleanly on hit #2
+                    if trk.hits == 1 and dt >= 0.15:
+                        trk.state = np.concatenate((det.pos_enu, (det.pos_enu - trk.pos) / dt))
+                        trk.cov = (np.eye(6) - K @ H) @ P_pred
+                    else:
+                        trk.state = x_pred + K @ y
+                        trk.cov = (np.eye(6) - K @ H) @ P_pred
+                    trk.last_update_s = det.sample_s
+
                 trk.hits += 1
                 trk.sensor_types_seen.add(det.sensor_type)
                 if det.measured_rcs_m2 is not None:

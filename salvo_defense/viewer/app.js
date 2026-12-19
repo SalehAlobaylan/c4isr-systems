@@ -229,6 +229,9 @@ async function main() {
   let intActors = [];
   let burstActors = [];
   let debrisActors = [];
+  let firstRoadBarrierS = Infinity;
+  let lastMagRenderKey = '';
+  let lastTrackRenderKey = '';
   let civilActors = [];
   let obsDotPool = [];
   const freeFly = attachFreeFlyControls(camera, controls, {
@@ -371,6 +374,9 @@ async function main() {
     intActors = [];
     burstActors = [];
     debrisActors = [];
+    firstRoadBarrierS = Infinity;
+    lastMagRenderKey = '';
+    lastTrackRenderKey = '';
     civilActors = [];
     obsDotPool = [];
     liveIntPool = [];
@@ -511,19 +517,23 @@ async function main() {
     }
 
     // Instanced municipal road closure barriers at road impact sites
-    const roadImpactSites = (tr?.shrapnelImpacts || [])
-      .filter((imp) => imp.category === 'road' && Array.isArray(imp.enu))
-      .map((imp) => ({ enu: imp.enu }));
+    const roadImpacts = (tr?.shrapnelImpacts || []).filter((imp) => imp.category === 'road' && Array.isArray(imp.enu));
+    const roadImpactSites = roadImpacts.map((imp) => ({ enu: imp.enu }));
     if (roadImpactSites.length > 0) {
       const visKm = Number(replay.scenario?.visibilityKm ?? 10);
       const variant = visKm < 5 ? 'municipal_barrier_dusty' : 'municipal_barrier_clean';
       groups.roadBarriers.add(salvoAssets.buildInstancedRoadBarriers(roadImpactSites, { variant, enuToThree }));
     }
-    const hazDebrisSites = (tr?.shrapnelImpacts || [])
-      .filter((imp) => imp.hazardous && Array.isArray(imp.enu))
-      .map((imp) => ({ enu: imp.enu }));
+    const hazDebrisImpacts = (tr?.shrapnelImpacts || []).filter((imp) => imp.hazardous && Array.isArray(imp.enu));
+    const hazDebrisSites = hazDebrisImpacts.map((imp) => ({ enu: imp.enu }));
     if (hazDebrisSites.length > 0) {
       groups.roadBarriers.add(salvoAssets.buildInstancedDebrisClusters(hazDebrisSites, { enuToThree }));
+    }
+    const barrierImpactTimes = [...roadImpacts, ...hazDebrisImpacts]
+      .map((imp) => Number(imp.tS))
+      .filter((val) => Number.isFinite(val));
+    if (barrierImpactTimes.length > 0) {
+      firstRoadBarrierS = Math.min(...barrierImpactTimes);
     }
 
     // Observation fused track pool (strictly EXERCISE_OBSERVATION!)
@@ -577,12 +587,14 @@ async function main() {
     );
     document.getElementById('policy-table').innerHTML = rows.join('') || '<div style="font-size:10.5px;color:var(--muted);">Unlock Evaluator Debrief to view policy scoring.</div>';
 
+    const showLaunches = !ev;
     const evHtml = (run.events || [])
-      .filter((x) => x.kind !== 'launch')
+      .filter((x) => showLaunches || x.kind !== 'launch')
       .slice(0, 40)
       .map((x) => {
-        const cls = x.kind === 'intercept_kill' ? 'good' : x.kind === 'leaker_impact' ? 'bad' : 'warn';
-        return `<div class="event-item"><span class="cyan">t=${x.tS}s</span> <span class="${cls}">${x.kind.replace('_', ' ')}</span> ${x.threatId || ''} ${x.batteryId ? `← ${x.batteryId}` : ''}</div>`;
+        const cls = x.kind === 'intercept_kill' ? 'good' : x.kind === 'leaker_impact' ? 'bad' : x.kind === 'launch' ? 'cyan' : 'warn';
+        const targetRef = x.threatId || x.trackId || '';
+        return `<div class="event-item"><span class="cyan">t=${x.tS}s</span> <span class="${cls}">${x.kind.replace(/_/g, ' ')}</span> ${targetRef} ${x.batteryId ? `← ${x.batteryId}` : ''}</div>`;
       })
       .join('');
     document.getElementById('event-log').innerHTML = evHtml || '<span style="color:var(--muted);">No operator-visible events.</span>';
@@ -697,43 +709,51 @@ async function main() {
       }
     }
 
-    // Debris ground hits
+    // Debris ground hits & time-gated road barriers
     for (const d of debrisActors) d.mesh.visible = t >= d.tS;
+    const rbToggle = document.getElementById('tog-road-barriers');
+    groups.roadBarriers.visible = (rbToggle ? rbToggle.checked : true) && t >= firstRoadBarrierS;
 
-    // Live Magazine HUD
+    // Live Magazine HUD (memoized so playback does not thrash DOM 60fps)
     const magFrames = run.magazineTimeline || [];
     let curMags = null;
-    for (const mf of magFrames) {
-      if (mf.tS <= t) curMags = mf.magazines;
+    let magIdx = -1;
+    for (let i = 0; i < magFrames.length; i++) {
+      if (magFrames[i].tS <= t) { curMags = magFrames[i].magazines; magIdx = i; }
       else break;
     }
-    const batts = run.evaluation?.batteries || run.ownForceTelemetry?.batteries || (replay.scenario?.batteries || []).map((b) => ({
-      id: b.id,
-      label: b.label || b.id,
-      color: b.tier === 'tier1_sam' ? '#38bdf8' : b.tier === 'tier2_shorad' ? '#34d399' : '#fbbf24',
-      magazineInitial: b.magazine || 8,
-      magazineRemaining: b.magazine || 8,
-      costKUsd: b.tier === 'tier1_sam' ? 1200 : b.tier === 'tier2_shorad' ? 180 : 18,
-      shotsFired: '—',
-      kills: '—',
-    }));
-    document.getElementById('magazine-bars').innerHTML = batts.map((b) => {
-      const rem = curMags ? (curMags[b.id] ?? b.magazineRemaining) : b.magazineInitial;
-      const pct = Math.round((rem / Math.max(1, b.magazineInitial)) * 100);
-      const killsLabel = b.kills !== undefined && b.kills !== '—' ? `${b.kills} kills` : 'COP';
-      return `
-        <div class="mag-card">
-          <div class="mag-head"><span style="color:${b.color};">${b.label}</span><span>${rem}/${b.magazineInitial}</span></div>
-          <div class="mag-bar"><div class="mag-fill" style="width:${pct}%;background:${b.color};"></div></div>
-          <div class="mag-meta"><span>$${b.costKUsd}k/shot</span><span>${b.shotsFired} fired · ${killsLabel}</span></div>
-        </div>`;
-    }).join('');
+    const magKey = `${activePolicy}:${magIdx}`;
+    if (magKey !== lastMagRenderKey) {
+      lastMagRenderKey = magKey;
+      const batts = run.evaluation?.batteries || run.ownForceTelemetry?.batteries || (replay.scenario?.batteries || []).map((b) => ({
+        id: b.id,
+        label: b.label || b.id,
+        color: b.tier === 'tier1_sam' ? '#38bdf8' : b.tier === 'tier2_shorad' ? '#34d399' : '#fbbf24',
+        magazineInitial: b.magazine || 8,
+        magazineRemaining: b.magazine || 8,
+        costKUsd: b.tier === 'tier1_sam' ? 1200 : b.tier === 'tier2_shorad' ? 180 : 18,
+        shotsFired: '—',
+        kills: '—',
+      }));
+      document.getElementById('magazine-bars').innerHTML = batts.map((b) => {
+        const rem = curMags ? (curMags[b.id] ?? b.magazineRemaining) : b.magazineInitial;
+        const pct = Math.round((rem / Math.max(1, b.magazineInitial)) * 100);
+        const killsLabel = b.kills !== undefined && b.kills !== '—' ? `${b.kills} kills` : 'COP';
+        return `
+          <div class="mag-card">
+            <div class="mag-head"><span style="color:${b.color};">${b.label}</span><span>${rem}/${b.magazineInitial}</span></div>
+            <div class="mag-bar"><div class="mag-fill" style="width:${pct}%;background:${b.color};"></div></div>
+            <div class="mag-meta"><span>$${b.costKUsd}k/shot</span><span>${b.shotsFired} fired · ${killsLabel}</span></div>
+          </div>`;
+      }).join('');
+    }
 
-    // Fused Track COP (strictly EXERCISE_OBSERVATION)
+    // Fused Track COP (strictly EXERCISE_OBSERVATION, memoized DOM updates)
     const tFrames = run.observations?.trackFrames || [];
     let curTracks = [];
-    for (const tf of tFrames) {
-      if (tf.tS <= t) curTracks = tf.tracks || [];
+    let trkIdx = -1;
+    for (let i = 0; i < tFrames.length; i++) {
+      if (tFrames[i].tS <= t) { curTracks = tFrames[i].tracks || []; trkIdx = i; }
       else break;
     }
     obsDotPool.forEach((m, i) => {
@@ -746,9 +766,13 @@ async function main() {
         m.visible = false;
       }
     });
-    document.getElementById('track-list').innerHTML = curTracks.length
-      ? curTracks.map((tr) => `<div class="track-row"><span>${tr.trackId} (${tr.topClass.replace('_', ' ')})</span><span>${tr.speedMps}m/s · p=${Math.round((tr.classProbs[tr.topClass] || 0) * 100)}%</span></div>`).join('')
-      : '<div style="font-size:11px;color:var(--muted);">No active fused tracks at this instant.</div>';
+    const trkKey = `${activePolicy}:${trkIdx}`;
+    if (trkKey !== lastTrackRenderKey) {
+      lastTrackRenderKey = trkKey;
+      document.getElementById('track-list').innerHTML = curTracks.length
+        ? curTracks.map((tr) => `<div class="track-row"><span>${tr.trackId} (${tr.topClass.replace('_', ' ')})</span><span>${tr.speedMps}m/s · p=${Math.round((tr.classProbs[tr.topClass] || 0) * 100)}%</span></div>`).join('')
+        : '<div style="font-size:11px;color:var(--muted);">No active fused tracks at this instant.</div>';
+    }
   }
 
   // --- Phase 4: Live Interactive Command-in-the-Loop Exercise (EXERCISE_OBSERVATION only) ---
@@ -860,9 +884,10 @@ async function main() {
     liveSession = { ...liveSession, ...snap };
     ensureLivePools();
 
-    // Hide sealed truth/debris layers during live EXERCISE_OBSERVATION COP!
+    // Hide sealed truth/debris/barrier layers during live EXERCISE_OBSERVATION COP!
     groups.truth.visible = false;
     groups.debris.visible = false;
+    groups.roadBarriers.visible = false;
     intActors.forEach((a) => { a.mesh.visible = false; a.line.visible = false; });
 
     const obs = snap.observation || {};
@@ -985,17 +1010,20 @@ async function main() {
       btn.onclick = () => sendLiveCommand('TOGGLE_BATTERY', { batteryId: btn.dataset.toggleBatt, enabled: btn.dataset.nextEnabled === 'true' });
     });
 
-    // Live Fused Track COP with interactive ENGAGE_TRACK
+    // Live Fused Track COP with interactive PRIORITIZE_TRACK and ENGAGE_TRACK
     document.getElementById('track-list').innerHTML = tracks.length
       ? tracks.map((tr) => `
           <div class="track-row">
-            <span>${tr.trackId} (${tr.topClass.replace('_', ' ')})</span>
+            <span>${tr.prioritized ? '★ ' : ''}${tr.trackId} (${tr.topClass.replace('_', ' ')})</span>
             <span style="display:flex;align-items:center;gap:4px;">
               ${tr.speedMps}m/s
-              ${tr.iffCooperative ? '<span class="cyan">IFF</span>' : `<button class="chip" data-engage-track="${tr.trackId}" style="padding:1px 5px;font-size:9.5px;">🎯 Engage</button>`}
+              ${tr.iffCooperative ? '<span class="cyan">IFF</span>' : `<button class="chip ${tr.prioritized ? 'active' : ''}" data-prioritize-track="${tr.trackId}" title="Toggle WTA priority" style="padding:1px 5px;font-size:9.5px;">★</button><button class="chip" data-engage-track="${tr.trackId}" style="padding:1px 5px;font-size:9.5px;">Engage</button>`}
             </span>
           </div>`).join('')
       : '<div style="font-size:11px;color:var(--muted);">Scanning airspace — no fused tracks yet.</div>';
+    document.querySelectorAll('#track-list button[data-prioritize-track]').forEach((btn) => {
+      btn.onclick = () => sendLiveCommand('PRIORITIZE_TRACK', { trackId: btn.dataset.prioritizeTrack });
+    });
     document.querySelectorAll('#track-list button[data-engage-track]').forEach((btn) => {
       btn.onclick = () => sendLiveCommand('ENGAGE_TRACK', { trackId: btn.dataset.engageTrack });
     });

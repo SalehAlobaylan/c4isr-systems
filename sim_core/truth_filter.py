@@ -12,7 +12,7 @@ from typing import Any
 
 
 OPERATOR_VISIBLE_SALVO_EVENTS = frozenset(
-    {"interceptor_launch", "airspace_hold_fire", "operator_command", "world_context_sync"}
+    {"launch", "interceptor_launch", "airspace_hold_fire", "operator_command", "world_context_sync"}
 )
 
 
@@ -120,6 +120,10 @@ def filter_salvo_replay(replay: dict[str, Any], *, view: str = "debrief") -> dic
             }
             run["evaluation"] = None
             raw_events = run.get("events") or []
-            run["events"] = [ev for ev in raw_events if isinstance(ev, dict) and ev.get("kind") in OPERATOR_VISIBLE_SALVO_EVENTS]
+            run["events"] = [
+                {k: v for k, v in ev.items() if k not in ("threatId", "truthId", "truthClass")}
+                for ev in raw_events
+                if isinstance(ev, dict) and ev.get("kind") in OPERATOR_VISIBLE_SALVO_EVENTS
+            ]
             runs[pol] = run
     return out
