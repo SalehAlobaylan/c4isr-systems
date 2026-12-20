@@ -326,9 +326,9 @@ export default defineConfig(({ mode }) => {
           proxyToHub(request, response, forwardPath)
           return
         }
-        if (pathname.startsWith('/vendor/three/')) {
+        if (pathname.startsWith('/vendor/three/') || pathname.startsWith('/vendor/3d-tiles-renderer/')) {
           if (!isLoopbackRequest(request.headers.host, request.socket.remoteAddress)) {
-            response.writeHead(403).end('Local Three.js assets are available only on this computer.')
+            response.writeHead(403).end('Local 3D vendor assets are available only on this computer.')
             return
           }
           proxyToHub(request, response, rawUrl)

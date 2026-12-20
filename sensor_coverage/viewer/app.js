@@ -9,12 +9,20 @@ import {
   buildCoastalWater,
   createCameraAnimator,
   createSimRendererScene,
+  createTacticalComposer,
   disposeGroup,
   drapeImageryOnTerrain,
   enuToThree,
   loadTerrainObject,
   threeToLonLat,
 } from '../shared/scene-core.js';
+import {
+  createCanvasRecorder,
+  createConformedRoadMesh,
+  createTrafficFlowLayer,
+  createUrbanPropsLayer,
+} from '../shared/tactical-fx.js';
+import { createTiles3DController } from '../shared/tiles3d-bridge.js';
 
 const API_BASE = (() => {
   const p = window.location.pathname;
@@ -414,19 +422,25 @@ async function main() {
   const statusEl = document.getElementById('status-line');
   const container = document.getElementById('viewport');
 
-  const { renderer, scene, camera, controls, fitSunShadow } = createSimRendererScene(container, {
-    clearColor: 0x071018,
-    fogDensity: 0.000038,
+  const { renderer, scene, camera, controls, fitSunShadow, setSkyPreset, getSkyPreset, setQualityPreset } = createSimRendererScene(container, {
+    skyPreset: 'day',
     far: 75000,
     maxPixelRatio: 1.5,
   });
+  const composer = createTacticalComposer(renderer, scene, camera, { enabled: false, aoEnabled: true });
+  createCanvasRecorder(renderer.domElement, document.getElementById('btn-rec-clip'));
   let coastalWater = null;
+  let urbanPropsHandle = null;
+  let trafficFlowHandle = null;
+  let latestOriginLonLatH = null;
+  let latestTilesDefaultUrl = null;
 
   const worldRoot = new THREE.Group();
   scene.add(worldRoot);
 
   const layerGroups = {
     terrain: new THREE.Group(),
+    tiles3d: new THREE.Group(),
     imagery: new THREE.Group(),
     buildings: new THREE.Group(),
     roads: new THREE.Group(),
@@ -443,6 +457,24 @@ async function main() {
     jammers: new THREE.Group(),
   };
   Object.values(layerGroups).forEach((g) => worldRoot.add(g));
+
+  const tiles3dController = createTiles3DController({
+    checkboxEl: document.getElementById('tog-tiles3d'),
+    configBtnEl: document.getElementById('btn-tiles3d-cfg'),
+    statusEl: document.getElementById('tiles3d-status'),
+    camera,
+    renderer,
+    tilesGroup: layerGroups.tiles3d,
+    getOrigin: () => latestOriginLonLatH,
+    getDefaultUrl: () => latestTilesDefaultUrl,
+    getHeaders: () => apiHeaders(),
+    onActiveChange: (active) => {
+      const bChk = document.getElementById('tog-buildings');
+      const iChk = document.getElementById('tog-imagery');
+      layerGroups.buildings.visible = !active && (bChk ? bChk.checked : true);
+      layerGroups.imagery.visible = !active && (iChk ? iChk.checked : true);
+    },
+  });
   layerGroups.candidates.visible = false;
 
   let replay = null;
@@ -711,22 +743,25 @@ async function main() {
       headers: apiHeaders(),
       fallbackBuildings: newReplay.viewerContext.buildings || [],
       targetGroup: layerGroups.buildings,
-      options: { opacity: 0.86, colorMode: buildingColorMode },
+      options: { opacity: 1.0, colorMode: buildingColorMode, nightFactor: getSkyPreset().nightFactor },
     });
 
-    const segs = [];
-    for (const road of newReplay.viewerContext.roads || []) {
-      const pts = road.points;
-      for (let i = 0; i < pts.length - 1; i++) {
-        segs.push(pts[i][0], pts[i][2], -pts[i][1], pts[i + 1][0], pts[i + 1][2], -pts[i + 1][1]);
-      }
+    latestOriginLonLatH = newReplay.viewerContext?.origin || null;
+    latestTilesDefaultUrl = ep.jobId ? `${API_BASE}/runs/${encodeURIComponent(ep.jobId)}/tiles3d/tileset.json` : null;
+    await tiles3dController.refreshForRun();
+
+    const roadsList = newReplay.viewerContext.roads || [];
+    const roadMesh = createConformedRoadMesh(roadsList, { widthM: 5.8, yLift: 0.6 });
+    if (roadMesh) layerGroups.roads.add(roadMesh);
+    urbanPropsHandle = createUrbanPropsLayer(roadsList, { maxPalms: 700, maxPoles: 550 });
+    if (urbanPropsHandle) {
+      urbanPropsHandle.setNightFactor(getSkyPreset().nightFactor);
+      layerGroups.roads.add(urbanPropsHandle.group);
     }
-    if (segs.length > 0) {
-      const geom = new THREE.BufferGeometry();
-      geom.setAttribute('position', new THREE.Float32BufferAttribute(segs, 3));
-      layerGroups.roads.add(
-        new THREE.LineSegments(geom, new THREE.LineBasicMaterial({ color: 0xffd27d, transparent: true, opacity: 0.30 }))
-      );
+    trafficFlowHandle = createTrafficFlowLayer(roadsList, { maxVehicles: 120 });
+    if (trafficFlowHandle) {
+      trafficFlowHandle.setNightFactor(getSkyPreset().nightFactor);
+      layerGroups.roads.add(trafficFlowHandle.group);
     }
   }
 
@@ -2322,13 +2357,35 @@ async function main() {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
+    composer.setSize(window.innerWidth, window.innerHeight);
   });
+
+  document.querySelectorAll('#dock button[data-sky-preset]').forEach((b) => {
+    b.onclick = () => {
+      const preset = b.dataset.skyPreset || 'day';
+      document.querySelectorAll('#dock button[data-sky-preset]').forEach((x) => x.classList.toggle('active', x === b));
+      const applied = setSkyPreset(preset);
+      const nf = applied?.nightFactor ?? 0;
+      buildingsHandle?.setNightFactor?.(nf);
+      urbanPropsHandle?.setNightFactor?.(nf);
+      trafficFlowHandle?.setNightFactor?.(nf);
+    };
+  });
+  const togGtao = document.getElementById('tog-gtao');
+  if (togGtao) togGtao.onchange = () => composer.setAoEnabled(togGtao.checked);
 
   document.querySelectorAll('#dock button[data-bld-mode]').forEach((b) => {
     b.onclick = () => {
       buildingColorMode = Number(b.dataset.bldMode) || 0;
       document.querySelectorAll('#dock button[data-bld-mode]').forEach((x) => x.classList.toggle('active', x === b));
       buildingsHandle?.setColorMode(buildingColorMode);
+    };
+  });
+  document.querySelectorAll('#dock button[data-quality]').forEach((b) => {
+    b.onclick = () => {
+      const q = b.dataset.quality || 'high';
+      document.querySelectorAll('#dock button[data-quality]').forEach((x) => x.classList.toggle('active', x === b));
+      setQualityPreset(q, composer);
     };
   });
 
@@ -2355,8 +2412,12 @@ async function main() {
       updateProbePositions();
     }
 
+    const wallSec = performance.now() * 0.001;
+    if (trafficFlowHandle) trafficFlowHandle.update(wallSec);
+    covAssets.updateVehicleFx(wallSec);
+    tiles3dController.update(camera, renderer);
     controls.update();
-    renderer.render(scene, camera);
+    composer.render();
   }
   animate();
 

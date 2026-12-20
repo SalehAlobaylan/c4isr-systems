@@ -77,9 +77,10 @@
     @keyframes pulseSlide { 0% { transform: translateX(-100%); } 100% { transform: translateX(320%); } }
 
     .panel {
-      position: fixed; background: var(--panel); border: 1px solid var(--border);
-      border-radius: 10px; backdrop-filter: blur(10px); padding: 10px 12px;
-      font-size: 12px; line-height: 1.42; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+      position: fixed; background: rgba(8, 15, 23, 0.84); border: 1px solid rgba(88, 213, 255, 0.20);
+      border-radius: 12px; backdrop-filter: blur(18px) saturate(140%); -webkit-backdrop-filter: blur(18px) saturate(140%);
+      padding: 11px 12px; font-size: 12px; line-height: 1.42;
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.08);
       transition: opacity 0.2s ease, transform 0.2s ease;
       user-select: none; -webkit-user-select: none;
     }
@@ -195,30 +196,35 @@
     .sensor-meta { font-family: ui-monospace, Consolas, monospace; font-size: 10px; color: var(--muted); white-space: nowrap; }
     .dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
 
-    .layer-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 8px; margin-top: 4px; }
-    .layer-toggle { display: flex; align-items: center; gap: 5px; font-size: 11px; cursor: pointer; }
-    .layer-toggle input { accent-color: var(--cyan); }
+    .layer-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-top: 4px; }
+    .layer-toggle { position: relative; display: flex; align-items: center; gap: 6px; padding: 4px 7px; border-radius: 7px; background: rgba(255,255,255,0.028); border: 1px solid var(--border-soft); font-size: 10.5px; font-weight: 500; color: var(--muted); cursor: pointer; transition: background 0.14s, border-color 0.14s, color 0.14s; }
+    .layer-toggle:hover { background: rgba(255,255,255,0.065); color: var(--text); }
+    .layer-toggle input[type="checkbox"] { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+    .layer-toggle::before { content: ""; width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; background: rgba(142,166,184,0.35); transition: background 0.14s, box-shadow 0.14s; }
+    .layer-toggle:has(input:checked) { background: rgba(56,189,248,0.10); border-color: rgba(56,189,248,0.34); color: var(--text); }
+    .layer-toggle:has(input:checked)::before { background: var(--cyan); box-shadow: 0 0 7px rgba(56,189,248,0.75); }
 
     #metrics {
-      top: 12px; right: 12px; width: 368px; max-height: calc(100vh - 96px);
+      top: 12px; right: 12px; width: 364px; max-height: calc(100vh - 96px);
       overflow-y: auto; z-index: 12;
     }
-    .tab-bar { display: flex; gap: 4px; margin-bottom: 8px; border-bottom: 1px solid var(--border-soft); padding-bottom: 6px; }
+    .tab-bar { display: flex; gap: 2px; margin-bottom: 8px; border-bottom: 1px solid var(--border-soft); }
     .tab-btn {
-      flex: 1; background: rgba(255,255,255,0.04); border: 1px solid transparent;
-      color: var(--muted); border-radius: 6px; padding: 5px 6px; font-size: 11px; font-weight: 600; cursor: pointer;
+      flex: 1; background: transparent; border: none; border-bottom: 2px solid transparent;
+      color: var(--muted); border-radius: 0; padding: 5px 6px 6px; font-size: 11px; font-weight: 500; cursor: pointer; margin-bottom: -1px;
     }
-    .tab-btn.active { background: rgba(56, 189, 248, 0.2); border-color: var(--cyan); color: #fff; }
+    .tab-btn:hover { color: var(--text); }
+    .tab-btn.active { background: transparent; border-bottom-color: var(--cyan); color: var(--cyan); font-weight: 600; }
     .tab-pane { display: none; }
     .tab-pane.active { display: block; }
 
-    .kpi-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 4px; }
+    .kpi-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; margin-top: 5px; background: var(--border-soft); border: 1px solid var(--border-soft); border-radius: 8px; overflow: hidden; }
     .kpi {
-      background: rgba(255,255,255,0.04); border: 1px solid var(--border-soft);
-      border-radius: 7px; padding: 6px 8px;
+      background: rgba(9, 17, 26, 0.92);
+      padding: 6px 9px;
     }
-    .kpi .k { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
-    .kpi .v { font-size: 15px; font-weight: 700; margin-top: 1px; font-family: ui-monospace, Consolas, monospace; }
+    .kpi .k { font-size: 9.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+    .kpi .v { font-size: 15px; font-weight: 700; margin-top: 2px; font-family: ui-monospace, Consolas, monospace; }
     .kpi .s { font-size: 10px; color: var(--muted); margin-top: 1px; }
     .good { color: var(--green); }
     .bad { color: var(--red); }
@@ -226,9 +232,9 @@
     .cyan { color: var(--cyan); }
 
     .delta-banner {
-      background: linear-gradient(90deg, rgba(52, 211, 153, 0.14), rgba(56, 189, 248, 0.14));
-      border: 1px solid rgba(52, 211, 153, 0.35); border-radius: 7px;
-      padding: 6px 8px; margin-top: 6px; font-size: 11px;
+      background: rgba(52, 211, 153, 0.055);
+      border: 1px solid rgba(52, 211, 153, 0.22); border-radius: 7px;
+      padding: 6px 9px; margin-top: 6px; font-size: 11px; color: #cfe8dc;
     }
 
     .chart-box {
@@ -446,6 +452,12 @@
         <label class="layer-toggle"><input type="checkbox" id="tog-imagery" checked /> Sentinel-2</label>
         <label class="layer-toggle"><input type="checkbox" id="tog-buildings" checked /> Buildings</label>
         <label class="layer-toggle"><input type="checkbox" id="tog-roads" checked /> OSM Roads</label>
+        <label class="layer-toggle"><input type="checkbox" id="tog-gtao" checked /> Contact AO (GTAO)</label>
+        <label class="layer-toggle" title="Stream Google Photorealistic 3D Tiles or OGC 3D Tileset">
+          <input type="checkbox" id="tog-tiles3d" /> 3D Tiles
+          <span id="tiles3d-status" style="font-size:9.5px;color:var(--muted);margin-left:2px;">Offline</span>
+          <button id="btn-tiles3d-cfg" type="button" style="margin-left:3px;padding:0 4px;font-size:10px;background:transparent;color:var(--cyan);border:1px solid var(--border);border-radius:4px;cursor:pointer;" title="Configure Google Maps API key or OGC 3D Tiles URL">⚙</button>
+        </label>
         <label class="layer-toggle"><input type="checkbox" id="tog-sensors" checked /> Sensors &amp; Rings</label>
         <label class="layer-toggle"><input type="checkbox" id="tog-labels" checked /> 3D Labels</label>
         <label class="layer-toggle"><input type="checkbox" id="tog-moves" checked /> Move Arcs</label>
@@ -608,10 +620,19 @@
       <button class="chip" data-cam="route" title="Ingress Corridor (5)">5 Ingress</button>
       <button class="chip" data-cam="oblique" title="Low Horizon (6)">6 Low Horizon</button>
       <div class="dock-sep"></div>
-      <span style="font-size:10.5px;color:var(--muted);">Buildings:</span>
-      <button class="chip active" type="button" data-bld-mode="0">Dusk</button>
+      <span style="font-size:10.5px;color:var(--muted);margin-left:4px;">Sky:</span>
+      <button class="chip active" type="button" data-sky-preset="day">Day</button>
+      <button class="chip" type="button" data-sky-preset="dusk">Dusk</button>
+      <button class="chip" type="button" data-sky-preset="night">Night</button>
+      <span style="font-size:10.5px;color:var(--muted);margin-left:4px;">Buildings:</span>
+      <button class="chip active" type="button" data-bld-mode="0">Realistic</button>
       <button class="chip" type="button" data-bld-mode="1">Height</button>
       <button class="chip" type="button" data-bld-mode="2">Provenance</button>
+      <span style="font-size:10.5px;color:var(--muted);margin-left:4px;">Quality:</span>
+      <button class="chip" type="button" data-quality="perf">Perf</button>
+      <button class="chip active" type="button" data-quality="high">High</button>
+      <button class="chip" type="button" data-quality="ultra">Ultra</button>
+      <button id="btn-rec-clip" class="chip" type="button" title="Record 60 FPS WebM clip">● Rec</button>
       <span class="kbd-hint">Click terrain = 3D LOS Profile · <kbd>P</kbd> Drop Sensor · <kbd>C</kbd> Compare · <kbd>?</kbd> Help</span>
     </div>
   </div>

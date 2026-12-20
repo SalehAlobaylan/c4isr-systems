@@ -7,12 +7,34 @@ import {
   buildCoastalWater,
   createCameraAnimator,
   createSimRendererScene,
+  createTacticalComposer,
   disposeGroup,
   drapeImageryOnTerrain,
   enuToThree,
   loadTerrainObject,
   threeToLonLat,
 } from '../shared/scene-core.js';
+import {
+  createAltitudeDropLines,
+  createCanvasRecorder,
+  createConformedRoadMesh,
+  createGroundDustSystem,
+  createImpactMarker,
+  createInterceptBurst,
+  createRadarCoverageOverlay,
+  createRadarObsReticle,
+  createSafeWindowGate,
+  createScorchDecalSystem,
+  createSmokePlumeSystem,
+  createTacticalCalloutManager,
+  createTacticalCylinderVolume,
+  createTacticalRibbon,
+  createTacticalSitePad,
+  createTrafficFlowLayer,
+  createUrbanPropsLayer,
+  createWindStreamlines,
+} from '../shared/tactical-fx.js';
+import { createTiles3DController } from '../shared/tiles3d-bridge.js';
 
 const API_BASE = (() => {
   const p = window.location.pathname;
@@ -372,13 +394,25 @@ async function init() {
 
   // Three.js Renderer, Scene, Camera, Controls (created once, reused across What-If hot reloads!)
   const container = document.getElementById('viewport');
-  const { renderer, scene, camera, controls, fitSunShadow } = createSimRendererScene(container, {
-    clearColor: 0x081016,
-    fogDensity: 0.000042,
+  const { renderer, scene, camera, controls, fitSunShadow, setSkyPreset, getSkyPreset, setWindDirection, setQualityPreset } = createSimRendererScene(container, {
+    skyPreset: 'day',
     far: 70000,
     maxPixelRatio: 1.5,
   });
+  const composer = createTacticalComposer(renderer, scene, camera, { enabled: false, aoEnabled: true });
+  const callouts = createTacticalCalloutManager(container);
+  createCanvasRecorder(renderer.domElement, document.getElementById('btn-rec-clip'));
   let coastalWater = null;
+  let urbanPropsHandle = null;
+  let trafficFlowHandle = null;
+  let windStreamlines = null;
+  let latestOriginLonLatH = null;
+  let latestTilesDefaultUrl = null;
+  const smokeSystem = createSmokePlumeSystem();
+  const dustSystem = createGroundDustSystem();
+  const scorchSystem = createScorchDecalSystem();
+  const fxGroup = new THREE.Group();
+  fxGroup.add(smokeSystem.group, dustSystem.group, scorchSystem.group);
 
   // World root supports clean visual vertical exaggeration (zScale) pivoted at terrainMinY
   const worldRoot = new THREE.Group();
@@ -386,6 +420,7 @@ async function init() {
 
   const layerGroups = {
     terrain: new THREE.Group(),
+    tiles3d: new THREE.Group(),
     imagery: new THREE.Group(),
     buildings: new THREE.Group(),
     roads: new THREE.Group(),
@@ -399,8 +434,27 @@ async function init() {
     obs: new THREE.Group(),
     shrapnel: new THREE.Group(),
     roadBarriers: new THREE.Group(),
+    smoke: fxGroup,
   };
   Object.values(layerGroups).forEach((g) => worldRoot.add(g));
+
+  const tiles3dController = createTiles3DController({
+    checkboxEl: document.getElementById('tog-tiles3d'),
+    configBtnEl: document.getElementById('btn-tiles3d-cfg'),
+    statusEl: document.getElementById('tiles3d-status'),
+    camera,
+    renderer,
+    tilesGroup: layerGroups.tiles3d,
+    getOrigin: () => latestOriginLonLatH,
+    getDefaultUrl: () => latestTilesDefaultUrl,
+    getHeaders: () => apiHeaders(),
+    onActiveChange: (active) => {
+      const bChk = document.getElementById('tog-buildings');
+      const iChk = document.getElementById('tog-imagery');
+      layerGroups.buildings.visible = !active && (bChk ? bChk.checked : true);
+      layerGroups.imagery.visible = !active && (iChk ? iChk.checked : true);
+    },
+  });
 
   // Mutable state shared across hot-reloaded runs
   let replay = null;
@@ -408,11 +462,15 @@ async function init() {
   let buildingsHandle = null;
   let buildingColorMode = 0;
   let terrainMinY = 0;
+  let surfaceWindVec = new THREE.Vector3(6, 0, -2);
   let zScale = 1.0;
   let sceneCenter = new THREE.Vector3();
   let sceneSize = 4000;
   let radarPos = new THREE.Vector3();
   let radarRotor = null;
+  let radarArticulatedDish = null;
+  let launcherPosRef = new THREE.Vector3();
+  let launcherAssetRef = null;
 
   let policyNames = [];
   let activePolicy = 'safe_window';
@@ -555,29 +613,42 @@ async function init() {
       document.getElementById('tog-imagery').disabled = true;
     }
 
-    // Batched procedural 3D building volumes (binary EMADBLD1 preferred, JSON fallback)
+    // Batched architectural PBR 3D building volumes (binary EMADBLD1 preferred, JSON fallback)
     buildingsHandle = await mountBuildingsLayer({
       buildingsUrl: ep.buildingsUrl,
       headers: apiHeaders(),
       fallbackBuildings: newReplay.viewerContext.buildings || [],
       targetGroup: layerGroups.buildings,
-      options: { opacity: 0.86, colorMode: buildingColorMode },
+      options: {
+        opacity: 1.0,
+        colorMode: buildingColorMode,
+        nightFactor: getSkyPreset().nightFactor,
+      },
     });
 
-    // Draped OSM roads
-    const segs = [];
-    for (const road of newReplay.viewerContext.roads || []) {
-      const pts = road.points;
-      for (let i = 0; i < pts.length - 1; i++) {
-        segs.push(pts[i][0], pts[i][2], -pts[i][1], pts[i + 1][0], pts[i + 1][2], -pts[i + 1][1]);
-      }
+    // Photorealistic / local OGC 3D Tiles 1.1 bridge controller
+    latestOriginLonLatH = newReplay.viewerContext?.origin || null;
+    latestTilesDefaultUrl = ep.serviceMode ? `${API_BASE}/runs/${encodeURIComponent(ep.jobId)}/tiles3d/tileset.json` : null;
+    await tiles3dController.refreshForRun();
+
+    // Conformed 3D asphalt road ribbons with OSM road-class hierarchy + Riyadh street props
+    const roadsList = newReplay.viewerContext.roads || [];
+    const roadMesh = createConformedRoadMesh(roadsList, {
+      widthM: 5.8,
+      yLift: 0.6,
+    });
+    if (roadMesh) {
+      layerGroups.roads.add(roadMesh);
     }
-    if (segs.length > 0) {
-      const geom = new THREE.BufferGeometry();
-      geom.setAttribute('position', new THREE.Float32BufferAttribute(segs, 3));
-      layerGroups.roads.add(
-        new THREE.LineSegments(geom, new THREE.LineBasicMaterial({ color: 0xffd27d, transparent: true, opacity: 0.34 }))
-      );
+    urbanPropsHandle = createUrbanPropsLayer(roadsList, { maxPalms: 850, maxPoles: 650 });
+    if (urbanPropsHandle) {
+      urbanPropsHandle.setNightFactor(getSkyPreset().nightFactor);
+      layerGroups.roads.add(urbanPropsHandle.group);
+    }
+    trafficFlowHandle = createTrafficFlowLayer(roadsList, { maxVehicles: 140 });
+    if (trafficFlowHandle) {
+      trafficFlowHandle.setNightFactor(getSkyPreset().nightFactor);
+      layerGroups.roads.add(trafficFlowHandle.group);
     }
   }
 
@@ -739,10 +810,21 @@ async function init() {
       )
       .join('<br/>');
 
+    // Compute surface ERA5 wind vector in Three.js coordinates for volumetric smoke plumes
+    const w0 = (replay.windProfile || [])[0];
+    if (w0 && Array.isArray(w0.windEnuMps)) {
+      surfaceWindVec = enuToThree([w0.windEnuMps[0], w0.windEnuMps[1], 0]);
+    } else {
+      surfaceWindVec = new THREE.Vector3(6, 0, -2);
+    }
+
     // Rebuild static scenario sites (radar, launcher, protected zone, coverage fan, wind arrows, civilian airliners)
     disposeGroup(layerGroups.staticSites);
     disposeGroup(layerGroups.coverage);
     disposeGroup(layerGroups.wind);
+    smokeSystem.clear();
+    dustSystem.clear();
+    scorchSystem.clear();
     civilianActors = [];
 
     for (const ct of replay.civilianTraffic || []) {
@@ -774,10 +856,12 @@ async function init() {
       grp.add(civilMesh);
       const sRad = ct.safety_radius_m || (isAir ? 1500 : 400);
       const sHalfH = ct.safety_half_height_m || (isAir ? 450 : 120);
-      const safetyCyl = new THREE.Mesh(
-        new THREE.CylinderGeometry(sRad, sRad, sHalfH * 2, 36, 1, true),
-        new THREE.MeshBasicMaterial({ color: isAir ? 0x38bdf8 : 0x14b8a6, transparent: true, opacity: 0.08, side: THREE.DoubleSide, depthWrite: false })
-      );
+      const safetyCyl = createTacticalCylinderVolume(sRad, sHalfH * 2, isAir ? 0x38bdf8 : 0x14b8a6, {
+        baseAlpha: 0.008,
+        rimAlpha: 0.06,
+        ringOpacity: 0.36,
+        segments: 64,
+      });
       grp.add(safetyCyl);
       const gapHalo = new THREE.Mesh(
         new THREE.RingGeometry(0.84, 1.0, 40),
@@ -806,19 +890,26 @@ async function init() {
       const r = Math.max(80, Number(hz.radiusM || 450));
       if (hz.kind === 'thermal_smoke_plume') {
         const topAgl = Math.max(200, Number(hz.plumeTopAglM || 650));
-        const plume = new THREE.Mesh(
-          new THREE.CylinderGeometry(r * 1.15, r * 0.82, topAgl, 28, 1, false),
-          new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.22, depthWrite: false, side: THREE.DoubleSide })
+        // Replace neon cylinder with normal-blended wind-drifted volumetric smoke plume
+        smokeSystem.addEmitter({
+          origin: new THREE.Vector3(hp.x, hp.y + 8, hp.z),
+          windVec: surfaceWindVec,
+          startTimeS: 0,
+          puffCount: 16,
+          lifetimeS: 10.5,
+          baseScale: Math.max(36, r * 0.25),
+          maxScale: Math.max(120, r * 0.72),
+          riseSpeed: Math.max(14, topAgl / 16),
+          colorHex: 0x4b4844,
+          maxOpacity: 0.44,
+        });
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(Math.max(10, r - 12), r, 48),
+          new THREE.MeshBasicMaterial({ color: 0xd97706, side: THREE.DoubleSide, transparent: true, opacity: 0.55, depthWrite: false })
         );
-        plume.position.set(hp.x, hp.y + topAgl * 0.5, hp.z);
-        layerGroups.staticSites.add(plume);
-        const ember = new THREE.Mesh(
-          new THREE.CircleGeometry(r * 0.45, 24),
-          new THREE.MeshBasicMaterial({ color: 0xff5722, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false })
-        );
-        ember.rotation.x = -Math.PI / 2;
-        ember.position.set(hp.x, hp.y + 8, hp.z);
-        layerGroups.staticSites.add(ember);
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.set(hp.x, hp.y + 5, hp.z);
+        layerGroups.staticSites.add(ring);
       } else {
         const col = hz.kind === 'flood_closure' ? 0x0ea5e9 : 0xe11d48;
         const ring = new THREE.Mesh(
@@ -847,6 +938,7 @@ async function init() {
       ? enuToThree(firstRunObj.truth.threatTrajectory[0].enu)
       : sceneCenter;
 
+    layerGroups.staticSites.add(createTacticalSitePad(radarPos, { radius: 22, accentColor: 0x58d5ff }));
     const radarObj = createRadarStation(new THREE.Vector3(0, 0, 0));
     const radarAsset = simAssets.instantiate('radar', {
       fallbackNode: radarObj.root,
@@ -854,68 +946,46 @@ async function init() {
     });
     radarAsset.position.copy(radarPos);
     radarRotor = radarObj.rotor;
+    radarArticulatedDish = radarAsset.userData.articulatedNodes?.dish || radarAsset.userData.articulatedNodes?.rotor || null;
     layerGroups.staticSites.add(radarAsset);
 
+    layerGroups.staticSites.add(createTacticalSitePad(launcherPos, { radius: 24, accentColor: 0x69f0ae }));
     const procLauncher = createLauncherStation(new THREE.Vector3(0, 0, 0), firstThreatStart.clone().sub(launcherPos));
     const launcherAsset = simAssets.instantiate('tier1_sam', {
       fallbackNode: procLauncher,
       accentColor: 0x69f0ae,
     });
     launcherAsset.position.copy(launcherPos);
+    launcherPosRef.copy(launcherPos);
+    launcherAssetRef = launcherAsset;
     const dirToThreat = new THREE.Vector3().subVectors(firstThreatStart, launcherPos);
     launcherAsset.rotation.y = Math.atan2(dirToThreat.x, dirToThreat.z);
     layerGroups.staticSites.add(launcherAsset);
 
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(protRadius - 10, protRadius + 10, 64),
-      new THREE.MeshBasicMaterial({ color: 0xf065d8, side: THREE.DoubleSide, transparent: true, opacity: 0.8 })
-    );
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.copy(protCenter).add(new THREE.Vector3(0, 12, 0));
-    layerGroups.staticSites.add(ring);
+    const protVolume = createTacticalCylinderVolume(protRadius, 125, 0xd946ef, {
+      baseAlpha: 0.012,
+      rimAlpha: 0.08,
+      ringOpacity: 0.55,
+      segments: 64,
+    });
+    protVolume.position.copy(protCenter).add(new THREE.Vector3(0, 62.5, 0));
+    layerGroups.staticSites.add(protVolume);
 
-    const cyl = new THREE.Mesh(
-      new THREE.CylinderGeometry(protRadius, protRadius, 125, 48, 1, true),
-      new THREE.MeshBasicMaterial({ color: 0xf065d8, side: THREE.DoubleSide, transparent: true, opacity: 0.11 })
-    );
-    cyl.position.copy(protCenter).add(new THREE.Vector3(0, 62, 0));
-    layerGroups.staticSites.add(cyl);
-
-    // Radar LOS fan
-    const fanPts = [], ringPts = [];
+    // Modern C2 Radar LOS coverage fan
+    const ringPts = [];
     for (const ray of replay.radarCoverageRing || []) {
-      const edge = enuToThree(ray.edgeEnu);
-      ringPts.push(edge);
-      fanPts.push(radarPos.x, radarPos.y, radarPos.z, edge.x, edge.y, edge.z);
+      ringPts.push(enuToThree(ray.edgeEnu));
     }
     if (ringPts.length > 2) {
-      ringPts.push(ringPts[0]);
-      layerGroups.coverage.add(
-        new THREE.Line(
-          new THREE.BufferGeometry().setFromPoints(ringPts),
-          new THREE.LineBasicMaterial({ color: 0x58d5ff, transparent: true, opacity: 0.65 })
-        )
-      );
-      const fanGeom = new THREE.BufferGeometry();
-      fanGeom.setAttribute('position', new THREE.Float32BufferAttribute(fanPts, 3));
-      layerGroups.coverage.add(
-        new THREE.LineSegments(fanGeom, new THREE.LineBasicMaterial({ color: 0x58d5ff, transparent: true, opacity: 0.14 }))
-      );
+      layerGroups.coverage.add(createRadarCoverageOverlay(radarPos, ringPts, 0x58d5ff));
     }
 
-    // 3D ERA5 Wind arrows
+    // Modern C2 animated ERA5 Wind streamlines
     const bounds = replay.environment.boundsEnu;
     const anchorE = (bounds.eastMin + bounds.eastMax) * 0.5;
     const anchorN = (bounds.northMin + bounds.northMax) * 0.5;
-    for (const wp of replay.windProfile || []) {
-      const originV = enuToThree([anchorE, anchorN, wp.upM]);
-      const dir = enuToThree(wp.windEnuMps);
-      const spd = dir.length();
-      if (spd < 0.05) continue;
-      dir.normalize();
-      const arrowLen = Math.min(950, Math.max(180, spd * 80));
-      layerGroups.wind.add(new THREE.ArrowHelper(dir, originV, arrowLen, 0x8be9ff, 75, 44));
-    }
+    windStreamlines = createWindStreamlines(replay.windProfile || [], anchorE, anchorN, enuToThree);
+    layerGroups.wind.add(windStreamlines.group);
 
     policyNames = Object.keys(replay.runs);
     const nextPolicy = policyNames.includes(activePolicy)
@@ -978,19 +1048,17 @@ async function init() {
     simTime = 0;
     slider.value = '0';
 
-    // 1. Faint full path guides + bright progressive animated trail lines (only when truth is authorized)
+    // 1. Restrained Lattice-style path ribbons + subtle altitude drop-lines + progressive trails
     threatLineCoords = (tr?.threatTrajectory || []).map((s) => enuToThree(s.enu));
     if (threatLineCoords.length > 1) {
-      const guide = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints(threatLineCoords),
-        new THREE.LineDashedMaterial({ color: 0xff5c72, dashSize: 30, gapSize: 24, transparent: true, opacity: 0.3 })
-      );
-      guide.computeLineDistances();
-      layerGroups.guides.add(guide);
+      const guideRibbon = createTacticalRibbon(threatLineCoords, 0xd94154, { radius: 1.2, opacity: 0.46 });
+      if (guideRibbon) layerGroups.guides.add(guideRibbon);
+      const dropLines = createAltitudeDropLines(threatLineCoords, terrainMinY, 0xd94154, { opacity: 0.18 });
+      if (dropLines) layerGroups.guides.add(dropLines);
 
       const progGeom = new THREE.BufferGeometry().setFromPoints(threatLineCoords);
       progGeom.setDrawRange(0, 0);
-      activeThreatLine = new THREE.Line(progGeom, new THREE.LineBasicMaterial({ color: 0xff5c72 }));
+      activeThreatLine = new THREE.Line(progGeom, new THREE.LineBasicMaterial({ color: 0xe63950 }));
       layerGroups.truth.add(activeThreatLine);
     } else {
       activeThreatLine = null;
@@ -999,7 +1067,7 @@ async function init() {
     const threatRole = currentRun.threatKind || 'one_way_uav';
     threatModel = simAssets.instantiate(threatRole, {
       fallbackNode: createThreatModel(threatRole),
-      accentColor: 0xff5c72,
+      accentColor: 0xd94154,
     });
     threatModel.visible = false;
     layerGroups.truth.add(threatModel);
@@ -1007,7 +1075,7 @@ async function init() {
     // Radar LOS beam
     losLine = new THREE.Line(
       new THREE.BufferGeometry().setFromPoints([radarPos.clone(), radarPos.clone()]),
-      new THREE.LineBasicMaterial({ color: 0x58d5ff, transparent: true, opacity: 0.85 })
+      new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.62 })
     );
     losLine.visible = false;
     layerGroups.truth.add(losLine);
@@ -1015,16 +1083,14 @@ async function init() {
     // Interceptor trail & oriented missile model (permitted own-force telemetry in both Operator & Debrief views)
     intLineCoords = ownIntTraj.map((s) => enuToThree(s.enu));
     if (intLineCoords.length > 1) {
-      const guide = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints(intLineCoords),
-        new THREE.LineDashedMaterial({ color: 0x69f0ae, dashSize: 26, gapSize: 20, transparent: true, opacity: 0.28 })
-      );
-      guide.computeLineDistances();
-      layerGroups.guides.add(guide);
+      const guideRibbon = createTacticalRibbon(intLineCoords, 0x2eb872, { radius: 1.1, opacity: 0.50 });
+      if (guideRibbon) layerGroups.guides.add(guideRibbon);
+      const dropLines = createAltitudeDropLines(intLineCoords, terrainMinY, 0x2eb872, { opacity: 0.18 });
+      if (dropLines) layerGroups.guides.add(dropLines);
 
       const progGeom = new THREE.BufferGeometry().setFromPoints(intLineCoords);
       progGeom.setDrawRange(0, 0);
-      activeIntLine = new THREE.Line(progGeom, new THREE.LineBasicMaterial({ color: 0x69f0ae }));
+      activeIntLine = new THREE.Line(progGeom, new THREE.LineBasicMaterial({ color: 0x2eb872 }));
       layerGroups.obs.add(activeIntLine);
     } else {
       activeIntLine = null;
@@ -1036,16 +1102,10 @@ async function init() {
     interceptorModel.visible = false;
     layerGroups.obs.add(interceptorModel);
 
-    // Intercept burst sphere + expanding shockwave ring
-    burstMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(60, 20, 16),
-      new THREE.MeshBasicMaterial({ color: 0xffea94, transparent: true, opacity: 0.0 })
-    );
-    shockRingMesh = new THREE.Mesh(
-      new THREE.RingGeometry(48, 62, 48),
-      new THREE.MeshBasicMaterial({ color: 0xfff3c4, side: THREE.DoubleSide, transparent: true, opacity: 0.0 })
-    );
-    shockRingMesh.rotation.x = -Math.PI / 2;
+    // Multi-ring intercept flash + expanding shockwave
+    const burst = createInterceptBurst(0xfff5cc, 0xffca63);
+    burstMesh = burst.core;
+    shockRingMesh = burst.shockRing;
     if (tr?.intercept?.intercepted) {
       const ip = enuToThree(tr.intercept.interceptEnu);
       burstMesh.position.copy(ip);
@@ -1057,10 +1117,7 @@ async function init() {
 
     // 2. EXERCISE_OBSERVATION: noisy detections & estimated track
     for (const d of obs.detections) {
-      const m = new THREE.Mesh(
-        new THREE.SphereGeometry(13, 8, 8),
-        new THREE.MeshBasicMaterial({ color: 0x58d5ff, transparent: true, opacity: 0.72 })
-      );
+      const m = createRadarObsReticle(0x58d5ff);
       m.position.copy(enuToThree(d.measuredEnu));
       m.visible = false;
       layerGroups.obs.add(m);
@@ -1093,12 +1150,7 @@ async function init() {
         const norm = c.objectiveCost / maxCost;
         const colHex = c.selected ? 0x69f0ae : (norm > 0.66 ? 0xff5c72 : (norm > 0.33 ? 0xffca63 : 0x58d5ff));
         const pos = enuToThree(c.predictedInterceptEnu);
-        const orb = new THREE.Mesh(
-          new THREE.SphereGeometry(c.selected ? 26 : 15, 12, 10),
-          new THREE.MeshBasicMaterial({ color: colHex, transparent: true, opacity: c.selected ? 0.92 : 0.55, wireframe: !c.selected })
-        );
-        orb.position.copy(pos);
-        orb.userData.inspect = {
+        const inspectData = {
           title: c.selected ? `★ Selected Safe Window (t=${c.predictedInterceptS}s)` : `Candidate Window (t=${c.predictedInterceptS}s)`,
           items: [
             ['Launch Time', `${c.candidateLaunchS}s`],
@@ -1109,8 +1161,10 @@ async function init() {
             ['Wind Drift', `${c.previewDriftM.toFixed(0)} m`],
           ],
         };
-        layerGroups.optimizer.add(orb);
-        pickableObjects.push(orb);
+        const { group: gate, pickTarget } = createSafeWindowGate(colHex, c.selected, inspectData);
+        gate.position.copy(pos);
+        layerGroups.optimizer.add(gate);
+        pickableObjects.push(pickTarget);
 
         // Bar in HUD mini-chart
         const bar = document.createElement('div');
@@ -1120,7 +1174,7 @@ async function init() {
         bar.title = `Launch t=${c.candidateLaunchS}s · Intercept t=${c.predictedInterceptS}s · Cost ${c.objectiveCost.toFixed(3)} · Preview bldg=${c.previewBuildingHits}`;
         bar.onclick = () => {
           animateCameraTo(pos, new THREE.Vector3(700, 620, 800));
-          showInspection(orb.userData.inspect);
+          showInspection(inspectData);
         };
         candChart.appendChild(bar);
       }
@@ -1157,22 +1211,65 @@ async function init() {
       }
     }
 
-    // 5. Shrapnel trails, animated fragments, clickable impacts, and active 90% ellipse (Debrief only)
+    // 4b. Interceptor boost-phase exhaust smoke ribbon along initial launch arc
+    const boostTraj = tr?.interceptorTrajectory || obs?.ownInterceptorTrajectory || [];
+    if (boostTraj.length >= 2) {
+      const boostStep = Math.max(1, Math.floor(Math.min(boostTraj.length, 16) / 4));
+      for (let bi = 0; bi < Math.min(boostTraj.length, 16); bi += boostStep) {
+        const bp = boostTraj[bi];
+        if (!bp?.enu) continue;
+        smokeSystem.addEmitter({
+          origin: enuToThree(bp.enu),
+          windVec: surfaceWindVec,
+          startTimeS: Number(bp.tS ?? 0),
+          puffCount: 6,
+          lifetimeS: 6.5,
+          baseScale: 12,
+          maxScale: 52,
+          riseSpeed: 3.5,
+          colorHex: 0xd8d5ce,
+          maxOpacity: 0.34,
+          burst: true,
+        });
+      }
+    }
+
+    // 5. Shrapnel trails, volumetric airburst/impact smoke plumes, clickable impacts & 90% ellipse
     if (tr?.intercept?.intercepted && tr.shrapnel) {
-      const classColor = { heavy: 0xff5c72, medium: 0xffca63, light: 0x8be9ff };
+      // Normal-blended airburst smoke cloud drifting downwind from intercept point
+      const ip = enuToThree(tr.intercept.interceptEnu);
+      smokeSystem.addEmitter({
+        origin: ip,
+        windVec: surfaceWindVec,
+        startTimeS: tr.intercept.interceptTimeS,
+        puffCount: 14,
+        lifetimeS: 9.5,
+        baseScale: 28,
+        maxScale: 135,
+        riseSpeed: 6,
+        colorHex: 0xc2beb6,
+        maxOpacity: 0.46,
+        burst: true,
+      });
+
+      const classColor = { heavy: 0xc93b4b, medium: 0xd99b38, light: 0x629bb8 };
       for (const trail of tr.shrapnel.trails) {
         const pts = trail.points.map((p) => enuToThree([p[1], p[2], p[3]]));
-        const col = classColor[trail.class] || 0xffca63;
+        const col = classColor[trail.class] || 0xd99b38;
         const lineGeom = new THREE.BufferGeometry().setFromPoints(pts);
         lineGeom.setDrawRange(0, 0);
         const trailLine = new THREE.Line(
           lineGeom,
-          new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: trail.hazardous ? 0.58 : 0.28 })
+          new THREE.LineBasicMaterial({
+            color: col,
+            transparent: true,
+            opacity: trail.hazardous ? 0.28 : 0.12,
+          })
         );
         layerGroups.shrapnel.add(trailLine);
 
         const fMesh = new THREE.Mesh(
-          new THREE.SphereGeometry(trail.class === 'heavy' ? 12 : 8.5, 8, 6),
+          new THREE.OctahedronGeometry(trail.class === 'heavy' ? 3.2 : 2.1, 0),
           new THREE.MeshBasicMaterial({ color: col })
         );
         fMesh.visible = false;
@@ -1181,22 +1278,14 @@ async function init() {
       }
 
       const catColor = {
-        building: 0xff2e4c,
-        road: 0xff9e3d,
-        protected_zone: 0xf065d8,
-        open: 0x58e08e,
+        building: 0xe0314b,
+        road: 0xe0862b,
+        protected_zone: 0xd946ef,
+        open: 0x38b872,
       };
       for (const imp of tr.shrapnel.impacts) {
-        const radius = imp.hazardous ? (imp.category === 'open' ? 13 : 19) : (imp.category === 'open' ? 9 : 13);
-        const m = new THREE.Mesh(
-          new THREE.SphereGeometry(radius, 10, 8),
-          new THREE.MeshBasicMaterial({ color: catColor[imp.category] || 0xffffff })
-        );
-        const p = enuToThree(imp.enu);
-        p.y += 5;
-        m.position.copy(p);
-        m.visible = false;
-        m.userData.inspect = {
+        const radius = imp.hazardous ? (imp.category === 'open' ? 11 : 16) : (imp.category === 'open' ? 8 : 11);
+        const inspectData = {
           title: `${imp.id.toUpperCase()} · ${imp.hazardous ? 'HAZARDOUS IMPACT (≥80 J)' : 'Light Debris'}`,
           items: [
             ['Origin', imp.origin === 'interceptor' ? 'Interceptor' : 'Threat'],
@@ -1207,9 +1296,52 @@ async function init() {
             ['OSM Feature', imp.buildingSourceId || '—'],
           ],
         };
-        layerGroups.shrapnel.add(m);
-        pickableObjects.push(m);
-        impactMeshes.push({ mesh: m, impactAtS: tr.intercept.interceptTimeS + imp.tAfterInterceptS });
+        const { group: marker, pickTarget } = createImpactMarker(
+          catColor[imp.category] || 0xffffff,
+          radius,
+          Boolean(imp.hazardous),
+          inspectData
+        );
+        const p = enuToThree(imp.enu);
+        p.y += 2.2;
+        marker.position.copy(p);
+        marker.visible = false;
+        layerGroups.shrapnel.add(marker);
+        pickableObjects.push(pickTarget);
+        impactMeshes.push({ mesh: marker, impactAtS: tr.intercept.interceptTimeS + imp.tAfterInterceptS });
+      }
+
+      // Spawn realistic wind-drifted dust/smoke plumes at up to 8 highest-energy hazardous ground hits
+      const topHazImpacts = [...tr.shrapnel.impacts]
+        .filter((imp) => imp.hazardous && Array.isArray(imp.enu) && imp.category !== 'open')
+        .sort((a, b) => Number(b.impactEnergyJ || 0) - Number(a.impactEnergyJ || 0))
+        .slice(0, 8);
+      for (const imp of topHazImpacts) {
+        const ipGnd = enuToThree(imp.enu);
+        const hitTimeS = tr.intercept.interceptTimeS + Number(imp.tAfterInterceptS || 0);
+        smokeSystem.addEmitter({
+          origin: new THREE.Vector3(ipGnd.x, ipGnd.y + 4, ipGnd.z),
+          windVec: surfaceWindVec,
+          startTimeS: hitTimeS,
+          puffCount: 8,
+          lifetimeS: 7.5,
+          baseScale: 14,
+          maxScale: 52,
+          riseSpeed: 7.5,
+          colorHex: imp.category === 'building' ? 0x4a4743 : 0x8a7d6a,
+          maxOpacity: 0.36,
+        });
+        dustSystem.addImpactRing({
+          origin: ipGnd,
+          startTimeS: hitTimeS,
+          durationS: 4.0,
+          maxRadius: imp.category === 'building' ? 48 : 36,
+        });
+        scorchSystem.addScorch({
+          origin: ipGnd,
+          startTimeS: hitTimeS,
+          radius: imp.category === 'building' ? 16 : 12,
+        });
       }
 
       layerGroups.shrapnel.add(buildEllipseLine(tr.shrapnel.footprint, 0xffca63, false));
@@ -1512,6 +1644,40 @@ async function init() {
       layerGroups.roadBarriers.visible = false;
     }
 
+    // Smoothly slew launcher azimuth toward active threat during engagement
+    if (launcherAssetRef && threatModel?.visible) {
+      const dx = threatModel.position.x - launcherPosRef.x;
+      const dz = threatModel.position.z - launcherPosRef.z;
+      launcherAssetRef.rotation.y = Math.atan2(dx, dz);
+    }
+    // Update normal-blended volumetric smoke, dust shockwaves & ground scorch decals
+    smokeSystem.updateAtSimTime(t);
+    dustSystem.updateAtSimTime(t);
+    scorchSystem.updateAtSimTime(t);
+    setWindDirection(surfaceWindVec);
+
+    // Update Lattice-style 3D tactical callout pins
+    callouts.setPin('radar', { label: 'RADAR', color: '#58d5ff', worldPos: toWorldPos(radarPos).add(new THREE.Vector3(0, 26, 0)), active: true });
+    callouts.setPin('launcher', { label: 'LAUNCHER', color: '#69f0ae', worldPos: toWorldPos(launcherPosRef).add(new THREE.Vector3(0, 26, 0)), active: true });
+    if (threatModel?.visible) {
+      const altM = Math.max(0, threatModel.position.y - terrainMinY).toFixed(0);
+      callouts.setPin('threat', { label: 'THREAT', sub: `ALT ${altM}m`, color: '#ff5c72', worldPos: toWorldPos(threatModel.position).add(new THREE.Vector3(0, 18, 0)), active: true });
+    } else {
+      callouts.setPin('threat', { label: 'THREAT', active: false });
+    }
+    if (interceptorModel?.visible) {
+      const iAlt = Math.max(0, interceptorModel.position.y - terrainMinY).toFixed(0);
+      callouts.setPin('interceptor', { label: 'INTERCEPTOR', sub: `ALT ${iAlt}m`, color: '#69f0ae', worldPos: toWorldPos(interceptorModel.position).add(new THREE.Vector3(0, 16, 0)), active: true });
+    } else {
+      callouts.setPin('interceptor', { label: 'INTERCEPTOR', active: false });
+    }
+    if (tr?.intercept?.intercepted && tr.intercept.interceptEnu && t >= intT - 0.5) {
+      const ipW = toWorldPos(enuToThree(tr.intercept.interceptEnu));
+      callouts.setPin('intercept', { label: 'INTERCEPT', sub: `t=${intT.toFixed(1)}s`, color: '#ffca63', worldPos: ipW.add(new THREE.Vector3(0, 24, 0)), active: true });
+    } else {
+      callouts.setPin('intercept', { label: 'INTERCEPT', active: false });
+    }
+
     let phase = tr ? 'Threat Approaching' : 'Monitoring Airspace (Observation Only)';
     if (tr?.intercept?.intercepted && t >= intT) phase = 'Post-Intercept Shrapnel Drift & Impact';
     else if (ic && t <= intT) phase = 'Interceptor Pursuing Track';
@@ -1634,6 +1800,10 @@ async function init() {
   if (togGlb) togGlb.onchange = () => simAssets.setUseGlb(togGlb.checked);
   const togMetric = document.getElementById('tog-metric-scale');
   if (togMetric) togMetric.onchange = () => simAssets.setScaleMode(togMetric.checked ? 'metric' : 'tactical');
+  const togGtao = document.getElementById('tog-gtao');
+  if (togGtao) togGtao.onchange = () => composer.setAoEnabled(togGtao.checked);
+  const togBloom = document.getElementById('tog-bloom');
+  if (togBloom) togBloom.onchange = () => composer.setEnabled(togBloom.checked);
 
   // What-If Threat Kind auto-defaults & wind presets
   document.getElementById('wi-kind').onchange = (e) => {
@@ -1772,6 +1942,19 @@ async function init() {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
+    composer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  document.querySelectorAll('#bottom-bar button[data-sky-preset]').forEach((b) => {
+    b.onclick = () => {
+      const preset = b.dataset.skyPreset || 'day';
+      document.querySelectorAll('#bottom-bar button[data-sky-preset]').forEach((x) => x.classList.toggle('active', x === b));
+      const applied = setSkyPreset(preset);
+      const nf = applied?.nightFactor ?? 0;
+      buildingsHandle?.setNightFactor?.(nf);
+      urbanPropsHandle?.setNightFactor?.(nf);
+      trafficFlowHandle?.setNightFactor?.(nf);
+    };
   });
 
   document.querySelectorAll('#bottom-bar button[data-bld-mode]').forEach((b) => {
@@ -1781,6 +1964,20 @@ async function init() {
       buildingsHandle?.setColorMode(buildingColorMode);
     };
   });
+
+  document.querySelectorAll('#bottom-bar button[data-quality]').forEach((b) => {
+    b.onclick = () => {
+      const q = b.dataset.quality || 'high';
+      document.querySelectorAll('#bottom-bar button[data-quality]').forEach((x) => x.classList.toggle('active', x === b));
+      setQualityPreset(q, composer);
+    };
+  });
+
+  const togCallouts = document.getElementById('tog-callouts');
+  if (togCallouts) {
+    togCallouts.onchange = () => callouts.setVisible(togCallouts.checked);
+  }
+  const togAutoSlow = document.getElementById('tog-autoslow');
 
   // Initial bundle load
   await loadRunBundle(endpoints, false);
@@ -1793,19 +1990,31 @@ async function init() {
     const dtWall = Math.min(0.1, (now - lastFrame) / 1000);
     lastFrame = now;
 
+    const wallSec = now * 0.001;
     if (radarRotor) radarRotor.rotation.y += dtWall * 1.9;
-    if (coastalWater) coastalWater.update(now * 0.001);
+    if (radarArticulatedDish) radarArticulatedDish.rotation.y += dtWall * 1.9;
+    if (coastalWater) coastalWater.update(wallSec);
+    if (windStreamlines) windStreamlines.update(wallSec);
+    if (trafficFlowHandle) trafficFlowHandle.update(wallSec);
+    simAssets.updateVehicleFx(wallSec);
+    tiles3dController.update(camera, renderer);
 
     camAnim.step(dtWall);
     freeFly.step(dtWall);
 
     if (playing && currentRun) {
-      simTime += dtWall * speed;
+      let effSpeed = speed;
+      const intAt = currentRun?.truth?.intercept?.intercepted ? Number(currentRun.truth.intercept.interceptTimeS) : null;
+      if (togAutoSlow?.checked && intAt != null && Math.abs(simTime - intAt) <= 1.5) {
+        effSpeed = Math.min(speed, 0.25);
+      }
+      simTime += dtWall * effSpeed;
       if (simTime > maxTime) simTime = 0;
       updateAtTime(simTime);
     }
     controls.update();
-    renderer.render(scene, camera);
+    callouts.update(camera);
+    composer.render();
   }
   requestAnimationFrame(animate);
 }

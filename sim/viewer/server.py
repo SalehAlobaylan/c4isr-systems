@@ -26,7 +26,7 @@ import sys
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from sim_core.http_base import serve_shared_viewer_asset
+from sim_core.http_base import serve_shared_viewer_asset, serve_tiles3d_vendor
 from sim_core.sim_assets import SimAssetCatalogStore, serve_sim_assets_route
 from sim_core.truth_filter import filter_sim_replay
 
@@ -103,7 +103,11 @@ class ReplayRouter:
                 target.relative_to(THREE_ROOT.resolve())
             except ValueError:
                 return int(HTTPStatus.FORBIDDEN), "text/plain; charset=utf-8", b"Forbidden"
-            return self._file_response(target, "application/javascript")
+            return self._file_response(target, "application/wasm" if target.suffix.lower() == ".wasm" else "application/javascript")
+        if method == "GET" and req_path.startswith("/vendor/3d-tiles-renderer/"):
+            res = serve_tiles3d_vendor(req_path)
+            if res is not None:
+                return res
         shared_res = serve_shared_viewer_asset(req_path)
         if shared_res is not None:
             return shared_res

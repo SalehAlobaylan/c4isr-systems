@@ -1,0 +1,113 @@
+{
+  "schema": "emad.blender-asset-spec.v1",
+  "conventions": {
+    "units": "meters",
+    "forwardAxis": "+Z",
+    "upAxis": "+Y",
+    "dimensionTolerance": 0.05,
+    "articulatedNodeNames": ["dish", "turret", "launcher_rack", "rotor"]
+  },
+  "profiles": {
+    "sim-tactical-lod1": {
+      "maxTriangles": 5000,
+      "maxTextureSize": 1024,
+      "maxBytes": 1572864
+    },
+    "sim-prop-lod0": {
+      "maxTriangles": 15000,
+      "maxTextureSize": 2048,
+      "maxBytes": 4194304
+    },
+    "inspection-hero": {
+      "maxTriangles": 75000,
+      "maxTextureSize": 2048,
+      "maxBytes": 12582912
+    }
+  },
+  "roles": {
+    "radar": {
+      "profile": "sim-tactical-lod1",
+      "pivot": "ground",
+      "targetMeters": { "widthX": 4.2, "heightY": 5.8, "lengthZ": 8.4 },
+      "articulatedNodes": ["dish", "turret"],
+      "tintTargets": ["emad_accent"]
+    },
+    "tier1_sam": {
+      "profile": "sim-tactical-lod1",
+      "pivot": "ground",
+      "targetMeters": { "widthX": 3.4, "heightY": 4.2, "lengthZ": 10.6 },
+      "articulatedNodes": ["turret", "launcher_rack"],
+      "tintTargets": ["emad_accent"]
+    },
+    "one_way_uav": {
+      "profile": "sim-tactical-lod1",
+      "pivot": "center",
+      "targetMeters": { "widthX": 2.6, "heightY": 0.65, "lengthZ": 3.5 },
+      "articulatedNodes": ["rotor"],
+      "tintTargets": ["emad_accent"]
+    },
+    "cruise_missile": {
+      "profile": "sim-tactical-lod1",
+      "pivot": "center",
+      "targetMeters": { "widthX": 2.8, "heightY": 0.8, "lengthZ": 6.2 },
+      "articulatedNodes": [],
+      "tintTargets": ["emad_accent"]
+    },
+    "ballistic_missile": {
+      "profile": "sim-tactical-lod1",
+      "pivot": "center",
+      "targetMeters": { "widthX": 1.3, "heightY": 1.3, "lengthZ": 11.5 },
+      "articulatedNodes": [],
+      "tintTargets": ["emad_accent"]
+    },
+    "interceptor": {
+      "profile": "sim-tactical-lod1",
+      "pivot": "center",
+      "targetMeters": { "widthX": 0.9, "heightY": 0.9, "lengthZ": 5.2 },
+      "articulatedNodes": [],
+      "tintTargets": ["emad_accent"]
+    },
+    "civilian_airliner": {
+      "profile": "sim-tactical-lod1",
+      "pivot": "center",
+      "targetMeters": { "widthX": 35.8, "heightY": 11.8, "lengthZ": 37.6 },
+      "articulatedNodes": [],
+      "tintTargets": ["emad_accent"]
+    },
+    "commercial_vessel": {
+      "profile": "sim-tactical-lod1",
+      "pivot": "ground",
+      "targetMeters": { "widthX": 24.0, "heightY": 18.0, "lengthZ": 140.0 },
+      "articulatedNodes": [],
+      "tintTargets": ["emad_accent"]
+    },
+    "municipal_barrier_clean": {
+      "profile": "sim-prop-lod0",
+      "pivot": "ground",
+      "targetMeters": { "widthX": 2.0, "heightY": 1.05, "lengthZ": 0.55 },
+      "articulatedNodes": [],
+      "tintTargets": []
+    },
+    "municipal_barrier_dusty": {
+      "profile": "sim-prop-lod0",
+      "pivot": "ground",
+      "targetMeters": { "widthX": 2.0, "heightY": 1.05, "lengthZ": 0.55 },
+      "articulatedNodes": [],
+      "tintTargets": []
+    },
+    "traffic_cone": {
+      "profile": "sim-prop-lod0",
+      "pivot": "ground",
+      "targetMeters": { "widthX": 0.38, "heightY": 0.72, "lengthZ": 0.38 },
+      "articulatedNodes": [],
+      "tintTargets": []
+    },
+    "debris_marker": {
+      "profile": "sim-prop-lod0",
+      "pivot": "ground",
+      "targetMeters": { "widthX": 1.6, "heightY": 0.55, "lengthZ": 1.6 },
+      "articulatedNodes": [],
+      "tintTargets": []
+    }
+  }
+}

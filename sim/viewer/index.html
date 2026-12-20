@@ -16,14 +16,14 @@
   <style>
     :root {
       --bg: #070e14;
-      --panel: rgba(10, 19, 27, 0.90);
-      --panel-strong: rgba(14, 25, 36, 0.96);
-      --surface-inset: rgba(255, 255, 255, 0.045);
+      --panel: rgba(8, 15, 23, 0.84);
+      --panel-strong: rgba(11, 21, 31, 0.94);
+      --surface-inset: rgba(255, 255, 255, 0.038);
       --surface-hover: rgba(88, 213, 255, 0.14);
-      --border: rgba(114, 217, 255, 0.22);
-      --border-soft: rgba(255, 255, 255, 0.09);
-      --text: #e9f3fa;
-      --muted: #8ea6b8;
+      --border: rgba(114, 217, 255, 0.20);
+      --border-soft: rgba(255, 255, 255, 0.08);
+      --text: #ebf4fb;
+      --muted: #88a2b5;
       --cyan: #58d5ff;
       --green: #69f0ae;
       --amber: #ffca63;
@@ -51,7 +51,7 @@
       position: fixed; top: 14px; left: 50%; transform: translateX(-50%); z-index: 35;
       display: none; background: var(--panel-strong); border: 1px solid var(--cyan);
       color: #fff; border-radius: 99px; padding: 6px 14px; font-size: 12px; font-weight: 500; cursor: pointer;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
     }
     body.hud-hidden #hud-restore-pill { display: inline-flex; align-items: center; gap: 6px; }
 
@@ -62,7 +62,7 @@
     #loading-overlay.hidden { display: none; }
     .loading-card {
       width: min(460px, 92vw); background: var(--panel-strong); border: 1px solid var(--border);
-      border-radius: 12px; padding: 22px 24px; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+      border-radius: 14px; padding: 22px 24px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
     }
     .loading-card h1 { font-size: 16px; margin-bottom: 6px; color: #fff; }
     .loading-stage { font-size: 12.5px; color: var(--cyan); margin: 10px 0 14px; font-family: var(--font-mono); }
@@ -71,222 +71,350 @@
     @keyframes pulseSlide { 0% { transform: translateX(-100%); } 100% { transform: translateX(320%); } }
 
     .panel {
-      position: fixed; background: var(--panel); border: 1px solid var(--border);
-      border-radius: 10px; backdrop-filter: blur(12px); padding: 10px 12px;
-      font-size: 12px; line-height: 1.4; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.52);
+      position: fixed;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      backdrop-filter: blur(18px) saturate(140%);
+      -webkit-backdrop-filter: blur(18px) saturate(140%);
+      padding: 11px 12px;
+      font-size: 12px; line-height: 1.4;
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.08);
       transition: opacity 0.18s ease, transform 0.18s ease;
       user-select: none; -webkit-user-select: none;
       scrollbar-width: thin;
-      scrollbar-color: rgba(142, 166, 184, 0.35) transparent;
+      scrollbar-color: rgba(136, 162, 181, 0.30) transparent;
     }
-    .panel::-webkit-scrollbar { width: 5px; }
+    .panel::-webkit-scrollbar { width: 4px; }
     .panel::-webkit-scrollbar-track { background: transparent; }
-    .panel::-webkit-scrollbar-thumb { background: rgba(142, 166, 184, 0.32); border-radius: 99px; }
+    .panel::-webkit-scrollbar-thumb { background: rgba(136, 162, 181, 0.30); border-radius: 99px; }
     .panel.collapsed .panel-body { display: none; }
     .field-input, .metric .val, #wind-table { user-select: text; -webkit-user-select: text; }
 
-    #top-left { top: 12px; left: 12px; width: 336px; max-height: calc(100vh - 128px); overflow-y: auto; }
-    #top-right { top: 12px; right: 12px; width: 292px; max-height: calc(100vh - 128px); overflow-y: auto; }
+    #top-left { top: 12px; left: 12px; width: 326px; max-height: calc(100vh - 122px); overflow-y: auto; }
+    #top-right { top: 12px; right: 12px; width: 290px; max-height: calc(100vh - 122px); overflow-y: auto; }
     #bottom-bar { bottom: 12px; left: 12px; right: 12px; padding: 8px 12px 9px; display: flex; flex-direction: column; gap: 7px; }
 
     /* Floating click-to-inspect card */
     #inspector-card {
       position: fixed; bottom: 112px; left: 50%; transform: translateX(-50%);
       min-width: 320px; max-width: 460px; z-index: 30; display: none;
-      background: var(--panel-strong); border: 1px solid var(--amber); border-radius: 10px;
-      padding: 10px 14px; font-size: 12px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+      background: var(--panel-strong); border: 1px solid rgba(255, 202, 99, 0.55); border-radius: 12px;
+      padding: 10px 14px; font-size: 12px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65);
     }
     #inspector-card.visible { display: block; }
     .insp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
     .insp-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
-    .insp-kv { background: var(--surface-inset); padding: 4px 6px; border-radius: 5px; }
-    .insp-kv span { display: block; font-size: 10px; color: var(--muted); }
-    .insp-kv strong { font-size: 12px; color: #fff; font-variant-numeric: tabular-nums; }
+    .insp-kv { background: var(--surface-inset); padding: 4px 6px; border-radius: 6px; border: 1px solid var(--border-soft); }
+    .insp-kv span { display: block; font-size: 9.5px; color: var(--muted); }
+    .insp-kv strong { font-size: 12px; color: #fff; font-variant-numeric: tabular-nums; font-family: var(--font-mono); }
 
     .header-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
     .header-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
     .back-link {
       font-size: 11px; font-weight: 500; color: var(--cyan); text-decoration: none;
-      border: 1px solid var(--border); padding: 3px 8px; border-radius: 6px; white-space: nowrap;
-      transition: background 0.14s;
+      border: 1px solid var(--border); background: rgba(88, 213, 255, 0.08);
+      padding: 3px 8px; border-radius: 6px; white-space: nowrap;
+      transition: background 0.14s, border-color 0.14s;
     }
-    .back-link:hover { background: var(--surface-hover); }
+    .back-link:hover { background: var(--surface-hover); border-color: var(--cyan); }
     .icon-btn {
       background: var(--surface-inset); color: var(--muted); border: 1px solid var(--border-soft);
-      border-radius: 6px; padding: 3px 8px; font-size: 11px; font-weight: 500; cursor: pointer;
+      border-radius: 6px; padding: 3px 7px; font-size: 11px; font-weight: 500; cursor: pointer;
       white-space: nowrap; transition: color 0.14s, border-color 0.14s, background 0.14s;
     }
     .icon-btn:hover { color: #fff; border-color: var(--cyan); background: var(--surface-hover); }
 
     .run-switcher, .field-input {
-      width: 100%; background: var(--surface-inset); color: var(--text);
-      border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 6px; padding: 4px 8px; font-size: 11.5px;
-      font-family: var(--font-sans);
+      width: 100%; background: rgba(255, 255, 255, 0.05); color: var(--text);
+      border: 1px solid rgba(255, 255, 255, 0.13); border-radius: 7px; padding: 4px 8px; font-size: 11.5px;
+      font-family: var(--font-sans); transition: border-color 0.14s;
     }
-    .run-switcher { margin: 7px 0 4px; height: 28px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .run-switcher option, .field-input option { background: #101b24; color: #fff; }
+    .run-switcher:hover, .field-input:hover { border-color: rgba(88, 213, 255, 0.35); }
+    .run-switcher { margin: 8px 0 4px; height: 29px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .run-switcher option, .field-input option { background: #0e1924; color: #fff; }
 
-    h1 { font-size: 13px; font-weight: 600; color: #fff; line-height: 1.3; }
-    .panel-kicker { font-size: 11px; font-weight: 600; color: var(--cyan); text-transform: uppercase; letter-spacing: 0.08em; line-height: 1.5; }
+    h1 {
+      font-size: 13px; font-weight: 600; color: #fff; line-height: 1.32;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    }
+    .panel-kicker {
+      font-size: 10.5px; font-weight: 700; color: var(--cyan);
+      text-transform: uppercase; letter-spacing: 0.1em; line-height: 1.6;
+    }
     h2 {
-      font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em;
-      color: var(--cyan); margin: 9px 0 5px; border-top: 1px solid var(--border-soft);
-      padding-top: 7px; display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      font-size: 9.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.09em;
+      color: var(--muted); margin: 10px 0 6px; border-top: 1px solid var(--border-soft);
+      padding-top: 8px; display: flex; align-items: center; justify-content: space-between; gap: 6px;
     }
     .subtitle { font-size: 11px; color: var(--muted); }
     #scenario-meta {
-      font-family: var(--font-mono); font-size: 10px; opacity: 0.85;
-      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px;
+      font-family: var(--font-mono); font-size: 9.5px; color: var(--muted); opacity: 0.9;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 5px;
     }
 
-    #badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+    #badges { display: flex; flex-wrap: wrap; gap: 4px; }
     .badge {
       display: inline-flex; align-items: center; font-size: 9.5px; font-weight: 500;
-      padding: 1.5px 6px; border-radius: 99px; border: 1px solid var(--border);
-      color: var(--cyan); background: rgba(88, 213, 255, 0.06); white-space: nowrap;
+      padding: 2px 6px; border-radius: 5px; border: 1px solid var(--border-soft);
+      color: var(--cyan); background: rgba(88, 213, 255, 0.07); white-space: nowrap;
     }
-    .badge.warn { border-color: rgba(255, 202, 99, 0.42); color: var(--amber); background: rgba(255, 202, 99, 0.08); }
-    .badge.danger { border-color: rgba(255, 92, 114, 0.48); color: var(--red); background: rgba(255, 92, 114, 0.12); }
-    .badge.good { border-color: rgba(105, 240, 174, 0.42); color: var(--green); background: rgba(105, 240, 174, 0.10); }
+    .badge.warn { border-color: rgba(255, 202, 99, 0.36); color: var(--amber); background: rgba(255, 202, 99, 0.08); }
+    .badge.danger { border-color: rgba(255, 92, 114, 0.44); color: var(--red); background: rgba(255, 92, 114, 0.12); }
+    .badge.good { border-color: rgba(105, 240, 174, 0.36); color: var(--green); background: rgba(105, 240, 174, 0.09); }
 
-    .tabs-bar { display: flex; gap: 4px; margin-top: 6px; }
+    .tabs-bar { display: flex; gap: 4px; margin-top: 4px; }
     .seg-bar {
       display: inline-flex; align-items: center; gap: 2px; padding: 2px;
-      border-radius: 7px; background: rgba(0, 0, 0, 0.28); border: 1px solid var(--border-soft);
+      border-radius: 8px; background: rgba(0, 0, 0, 0.32); border: 1px solid var(--border-soft);
     }
     .seg-bar.full { display: flex; width: 100%; }
     .seg-bar .btn {
-      border: 1px solid transparent; background: transparent; padding: 3px 8px;
-      font-size: 11px; border-radius: 5px; flex: 1; text-align: center;
+      border: 1px solid transparent; background: transparent; padding: 4px 8px;
+      font-size: 11px; border-radius: 6px; flex: 1; text-align: center; color: var(--muted);
     }
-    .seg-bar .btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.06); border-color: transparent; }
-    .seg-bar .btn.active { background: rgba(88, 213, 255, 0.22); border-color: rgba(88, 213, 255, 0.55); color: #fff; font-weight: 600; }
+    .seg-bar .btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.05); color: var(--text); border-color: transparent; }
+    .seg-bar .btn.active { background: rgba(88, 213, 255, 0.18); border-color: rgba(88, 213, 255, 0.48); color: #fff; font-weight: 600; }
+
+    /* Underline sub-tabs for clear visual hierarchy vs primary mode switcher */
+    .underline-tabs {
+      display: flex; width: 100%; gap: 2px; margin-top: 8px;
+      border-bottom: 1px solid var(--border-soft);
+    }
+    .underline-tabs .btn {
+      flex: 1; background: transparent; border: none; border-bottom: 2px solid transparent;
+      border-radius: 0; padding: 5px 6px 6px; font-size: 11px; font-weight: 500;
+      color: var(--muted); margin-bottom: -1px;
+    }
+    .underline-tabs .btn:hover:not(:disabled) { background: transparent; color: var(--text); border-bottom-color: rgba(255, 255, 255, 0.18); }
+    .underline-tabs .btn.active { background: transparent; color: var(--cyan); border-bottom-color: var(--cyan); font-weight: 600; }
 
     .btn {
-      background: var(--surface-inset); color: var(--text); border: 1px solid rgba(255, 255, 255, 0.14);
-      border-radius: 6px; padding: 4px 9px; font-size: 11.5px; font-family: var(--font-sans); cursor: pointer;
-      transition: background 0.14s, border-color 0.14s, color 0.14s; white-space: nowrap;
+      background: var(--surface-inset); color: var(--text); border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 7px; padding: 4px 9px; font-size: 11.5px; font-family: var(--font-sans); cursor: pointer;
+      transition: background 0.14s, border-color 0.14s, color 0.14s, transform 0.1s; white-space: nowrap;
       display: inline-flex; align-items: center; justify-content: center; gap: 5px;
     }
-    .btn:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--cyan); }
-    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
-    .btn.active { background: rgba(88, 213, 255, 0.22); border-color: var(--cyan); color: #fff; font-weight: 600; }
+    .btn:hover:not(:disabled) { background: var(--surface-hover); border-color: rgba(88, 213, 255, 0.55); }
+    .btn:disabled { opacity: 0.42; cursor: not-allowed; }
+    .btn.active { background: rgba(88, 213, 255, 0.20); border-color: var(--cyan); color: #fff; font-weight: 600; }
     .btn.primary {
-      background: linear-gradient(135deg, rgba(88, 213, 255, 0.28), rgba(105, 240, 174, 0.24));
+      background: linear-gradient(135deg, rgba(88, 213, 255, 0.26), rgba(105, 240, 174, 0.22));
       border-color: var(--cyan); color: #fff; font-weight: 600;
     }
-    .btn.primary:hover:not(:disabled) { background: linear-gradient(135deg, rgba(88, 213, 255, 0.42), rgba(105, 240, 174, 0.34)); }
+    .btn.primary:hover:not(:disabled) { background: linear-gradient(135deg, rgba(88, 213, 255, 0.40), rgba(105, 240, 174, 0.32)); }
 
-    .metrics-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-top: 5px; }
-    .metric {
-      background: var(--surface-inset); border: 1px solid var(--border-soft);
-      border-radius: 6px; padding: 4px 7px; min-width: 0;
+    /* Live phase ticker strip */
+    #live-status {
+      display: flex; align-items: center; gap: 6px;
+      font-family: var(--font-mono); font-size: 10.5px; color: var(--text);
+      background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border-soft);
+      border-radius: 6px; padding: 5px 8px; margin-bottom: 6px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
-    .metric .label { font-size: 9.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .metric .val { font-size: 12.5px; font-weight: 600; color: #fff; font-variant-numeric: tabular-nums; }
+    #live-status::before {
+      content: ""; width: 5px; height: 5px; border-radius: 50%; flex-shrink: 0;
+      background: var(--cyan);
+    }
+
+    /* Unified hairline-divided instrument grid */
+    .metrics-grid {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 1px; margin-top: 6px;
+      background: var(--border-soft); border: 1px solid var(--border-soft);
+      border-radius: 8px; overflow: hidden;
+    }
+    .metric {
+      background: rgba(9, 17, 26, 0.92);
+      padding: 6px 9px; min-width: 0;
+      transition: background 0.14s;
+    }
+    .metric:hover { background: rgba(16, 28, 41, 0.95); }
+    .metric:nth-child(-n+2) {
+      background: rgba(14, 25, 37, 0.95);
+      padding: 8px 9px;
+    }
+    .metric:nth-child(-n+2) .val { font-size: 14px; letter-spacing: -0.01em; }
+    .metric .label {
+      font-size: 9.5px; color: var(--muted); letter-spacing: 0.01em;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .metric .val {
+      font-size: 12px; font-weight: 600; color: #f1f7fc;
+      font-family: var(--font-mono); font-variant-numeric: tabular-nums; margin-top: 2px;
+    }
     .metric .val.good { color: var(--green); }
     .metric .val.bad { color: var(--red); }
     .metric .val.warn { color: var(--amber); }
 
     .delta-box {
-      margin-top: 6px; padding: 6px 8px; border-radius: 6px;
-      background: rgba(105, 240, 174, 0.1); border: 1px solid rgba(105, 240, 174, 0.34);
-      font-size: 11px; line-height: 1.4; font-variant-numeric: tabular-nums;
+      margin-top: 6px; padding: 6px 9px; border-radius: 7px;
+      background: rgba(105, 240, 174, 0.055);
+      border: 1px solid rgba(105, 240, 174, 0.22);
+      font-size: 10.5px; line-height: 1.45; font-variant-numeric: tabular-nums; color: #cfe8dc;
     }
+    .delta-box strong { color: #eefaf4; font-weight: 600; }
+    .delta-box b { color: var(--green); font-family: var(--font-mono); font-weight: 600; }
 
     /* Candidate optimizer mini bar chart */
     .cand-chart {
-      display: flex; align-items: flex-end; gap: 3px; height: 42px; margin-top: 5px; padding: 4px;
-      background: rgba(0, 0, 0, 0.28); border-radius: 6px; border: 1px solid var(--border-soft);
+      display: flex; align-items: flex-end; gap: 3px; height: 42px; margin-top: 5px; padding: 5px 5px 4px;
+      background: rgba(0, 0, 0, 0.30); border-radius: 7px; border: 1px solid var(--border-soft);
     }
     .cand-bar {
-      flex: 1; min-width: 6px; border-radius: 2px 2px 0 0; cursor: pointer; opacity: 0.78;
-      transition: opacity 0.12s, transform 0.12s;
+      flex: 1; min-width: 6px; border-radius: 3px 3px 0 0; cursor: pointer; opacity: 0.76;
+      transition: opacity 0.12s, transform 0.12s, filter 0.12s;
     }
-    .cand-bar:hover { opacity: 1; transform: scaleY(1.06); }
-    .cand-bar.selected { outline: 1.5px solid #fff; opacity: 1; }
+    .cand-bar:hover { opacity: 1; transform: scaleY(1.06); filter: brightness(1.15); }
+    .cand-bar.selected { outline: 1.5px solid #fff; opacity: 1; box-shadow: 0 0 8px rgba(105, 240, 174, 0.5); }
 
     /* What-If form grid */
     .whatif-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px; }
     .whatif-field label { display: block; font-size: 10px; color: var(--muted); margin-bottom: 2px; }
-    .whatif-presets { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+    .whatif-presets { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 7px; }
 
-    /* Grouped right-panel layer toggles */
-    .layer-group { margin-top: 7px; }
-    .layer-group-title {
-      font-size: 9.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em;
-      color: var(--muted); margin-bottom: 4px;
-    }
-    .toggles { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; }
+    /* Tactical toggle pills replacing raw browser checkboxes */
+    .toggles { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
     label.chk {
-      display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--text);
+      position: relative;
+      display: flex; align-items: center; gap: 6px;
+      padding: 5px 7px; border-radius: 7px;
+      background: rgba(255, 255, 255, 0.028);
+      border: 1px solid var(--border-soft);
+      font-size: 10.5px; font-weight: 500; color: var(--muted);
       cursor: pointer; user-select: none; min-width: 0;
+      transition: background 0.14s, border-color 0.14s, color 0.14s;
+    }
+    label.chk:hover { background: rgba(255, 255, 255, 0.065); color: var(--text); }
+    label.chk input[type="checkbox"] {
+      position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none;
+    }
+    label.chk::before {
+      content: ""; width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0;
+      background: rgba(136, 162, 181, 0.35);
+      transition: background 0.14s, box-shadow 0.14s;
+    }
+    label.chk:has(input:checked) {
+      background: rgba(88, 213, 255, 0.10);
+      border-color: rgba(88, 213, 255, 0.34);
+      color: var(--text);
+    }
+    label.chk:has(input:checked)::before {
+      background: var(--cyan);
+      box-shadow: 0 0 7px rgba(88, 213, 255, 0.75);
+    }
+    label.chk:has(input:focus-visible) {
+      outline: 2px solid var(--cyan); outline-offset: 1px;
+    }
+    label.chk.inline-chk {
+      padding: 2px 7px; border-radius: 99px; font-size: 10px; text-transform: none; letter-spacing: 0;
     }
     label.chk.full-row { grid-column: 1 / -1; justify-content: space-between; }
-    label.chk .chk-left { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
-    label.chk input { accent-color: var(--cyan); flex-shrink: 0; }
+    label.chk.full-row::before { display: none; }
+    label.chk .chk-left { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+    label.chk .chk-left::before {
+      content: ""; width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0;
+      background: rgba(136, 162, 181, 0.35);
+      transition: background 0.14s, box-shadow 0.14s;
+    }
+    label.chk.full-row:has(input:checked) .chk-left::before {
+      background: var(--cyan);
+      box-shadow: 0 0 7px rgba(88, 213, 255, 0.75);
+    }
+
     #glb-asset-status {
-      font-family: var(--font-mono); font-size: 9.5px; color: var(--cyan);
-      background: rgba(88, 213, 255, 0.1); border: 1px solid rgba(88, 213, 255, 0.25);
+      font-family: var(--font-mono); font-size: 9px; color: var(--cyan);
+      background: rgba(88, 213, 255, 0.10); border: 1px solid rgba(88, 213, 255, 0.25);
       border-radius: 99px; padding: 0 6px; white-space: nowrap;
     }
     #glb-asset-status:empty { display: none; }
 
-    .cam-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin-top: 4px; }
-    .cam-row .btn { padding: 4px 4px; font-size: 10.5px; }
+    /* Camera keypad with keycap styling */
+    .cam-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin-top: 5px; }
+    .cam-row .btn {
+      padding: 5px 5px; font-size: 10.5px; font-weight: 500;
+      background: rgba(255, 255, 255, 0.035); border-color: var(--border-soft);
+      justify-content: flex-start;
+    }
+    .cam-row .btn .kbd {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 15px; height: 15px; border-radius: 4px; flex-shrink: 0;
+      background: rgba(88, 213, 255, 0.12); border: 1px solid rgba(88, 213, 255, 0.25);
+      font-family: var(--font-mono); font-size: 9.5px; color: var(--cyan); font-weight: 600;
+    }
 
-    .slider-row { display: flex; align-items: center; gap: 8px; margin-top: 3px; }
-    .slider-row input[type=range] { flex: 1; accent-color: var(--cyan); cursor: pointer; }
+    .slider-row { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+    input[type=range] {
+      -webkit-appearance: none; appearance: none; height: 4px; border-radius: 99px;
+      background: rgba(255, 255, 255, 0.14); outline: none; cursor: pointer;
+    }
+    input[type=range]::-webkit-slider-thumb {
+      -webkit-appearance: none; appearance: none; width: 12px; height: 12px; border-radius: 50%;
+      background: var(--cyan); border: 2px solid #071018; box-shadow: 0 0 8px rgba(88, 213, 255, 0.65);
+      cursor: pointer; transition: transform 0.12s;
+    }
+    input[type=range]::-webkit-slider-thumb:hover { transform: scale(1.18); }
+    .slider-row input[type=range] { flex: 1; }
 
-    /* Collapsible disclosures for secondary right-panel telemetry */
+    /* Collapsible disclosures for clean accordion ergonomics */
     details.hud-disclosure {
-      margin-top: 8px; border-top: 1px solid var(--border-soft); padding-top: 6px;
+      margin-top: 8px; border-top: 1px solid var(--border-soft); padding-top: 7px;
+    }
+    details.hud-disclosure.compact {
+      margin-top: 5px; border-top: none; padding: 5px 8px;
+      background: rgba(255, 255, 255, 0.025); border: 1px solid var(--border-soft); border-radius: 7px;
     }
     details.hud-disclosure > summary {
-      list-style: none; cursor: pointer; font-size: 10px; font-weight: 600;
-      text-transform: uppercase; letter-spacing: 0.08em; color: var(--cyan);
+      list-style: none; cursor: pointer; font-size: 9.5px; font-weight: 700;
+      text-transform: uppercase; letter-spacing: 0.09em; color: var(--muted);
       display: flex; align-items: center; justify-content: space-between;
+      transition: color 0.14s;
     }
+    details.hud-disclosure > summary:hover,
+    details.hud-disclosure[open] > summary { color: var(--cyan); }
     details.hud-disclosure > summary::-webkit-details-marker { display: none; }
     details.hud-disclosure > summary::after {
-      content: "▸"; font-size: 11px; color: var(--muted); transition: transform 0.14s ease;
+      content: "▸"; font-size: 11px; color: var(--muted); transition: transform 0.16s ease;
     }
-    details.hud-disclosure[open] > summary::after { transform: rotate(90deg); }
-    details.hud-disclosure .disclosure-body { margin-top: 5px; }
+    details.hud-disclosure[open] > summary::after { transform: rotate(90deg); color: var(--cyan); }
+    details.hud-disclosure .disclosure-body { margin-top: 6px; }
 
     #wind-table { font-family: var(--font-mono); font-size: 10.5px; line-height: 1.5; font-variant-numeric: tabular-nums; }
-    .legend { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 8px; font-size: 10.5px; color: var(--muted); }
+    .legend { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; font-size: 10.5px; color: var(--muted); }
     .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }
 
     /* Timeline & Event Bookmarks */
     .event-bookmarks { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
     .bookmark-pills { display: flex; flex-wrap: wrap; gap: 4px; }
     .ev-pill {
-      font-size: 11px; font-variant-numeric: tabular-nums; padding: 2px 8px; border-radius: 99px;
-      border: 1px solid rgba(255, 255, 255, 0.16); background: var(--surface-inset);
+      font-size: 10.5px; font-variant-numeric: tabular-nums; padding: 2px 8px; border-radius: 99px;
+      border: 1px solid rgba(255, 255, 255, 0.14); background: var(--surface-inset);
       color: var(--text); cursor: pointer; transition: border-color 0.14s, background 0.14s;
     }
     .ev-pill:hover { border-color: var(--cyan); background: var(--surface-hover); }
     .ev-pill.intercept { border-color: rgba(255, 202, 99, 0.55); color: var(--amber); background: rgba(255, 202, 99, 0.08); }
 
     .shader-group { display: inline-flex; align-items: center; gap: 6px; }
-    .shader-label { font-size: 10.5px; color: var(--muted); }
+    .shader-label { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
 
     .transport-row { display: flex; align-items: center; gap: 6px; }
     .transport-row .btn { min-height: 28px; }
     .slider-track-wrap { position: relative; flex: 1; display: flex; align-items: center; }
-    #time-slider { width: 100%; accent-color: var(--cyan); cursor: pointer; }
-    #timeline-ticks { position: absolute; left: 6px; right: 6px; top: -4px; height: 4px; pointer-events: none; }
+    #time-slider { width: 100%; }
+    #timeline-ticks { position: absolute; left: 6px; right: 6px; top: -5px; height: 4px; pointer-events: none; }
     .tl-tick { position: absolute; width: 3px; height: 7px; border-radius: 2px; transform: translateX(-50%); }
 
     #time-readout {
       font-family: var(--font-mono); font-size: 11.5px; font-variant-numeric: tabular-nums;
       min-width: 108px; text-align: right; color: var(--cyan);
     }
-    #status-line { font-size: 10.5px; color: var(--amber); margin-top: 6px; line-height: 1.35; }
+    #status-line {
+      font-size: 10px; color: var(--muted); margin-top: 8px; padding-top: 6px;
+      border-top: 1px solid var(--border-soft); line-height: 1.35;
+    }
+    #status-line:empty { display: none; }
     .kbd-hints { font-size: 10px; color: var(--muted); font-family: var(--font-mono); }
     select.btn { padding: 3px 6px; }
-    select.btn option { background: #101b24; color: #fff; }
+    select.btn option { background: #0e1924; color: #fff; }
 
     @media (max-width: 1180px) {
       .kbd-hints { display: none; }
@@ -321,16 +449,22 @@
 
     <div class="panel-body">
       <select id="run-switcher" class="run-switcher" style="display:none;" aria-label="Switch simulation run"></select>
-      <div id="scenario-meta" class="subtitle"></div>
-      <div id="badges"></div>
 
-      <div id="view-scope-bar" class="seg-bar full" style="margin-top:6px;" role="group" aria-label="Evaluation perspective">
+      <details class="hud-disclosure compact">
+        <summary>Scenario Provenance &amp; World Context</summary>
+        <div class="disclosure-body">
+          <div id="scenario-meta" class="subtitle"></div>
+          <div id="badges"></div>
+        </div>
+      </details>
+
+      <div id="view-scope-bar" class="seg-bar full" style="margin-top:8px;" role="group" aria-label="Evaluation perspective">
         <button id="btn-view-operator" class="btn" type="button" title="Show strictly observed detections, tracker, and own-force telemetry (truth redacted on server)">Operator COP</button>
         <button id="btn-view-debrief" class="btn active" type="button" title="Unlock sealed ground truth and evaluation debrief">Evaluator Debrief</button>
       </div>
       <div id="view-scope-note" class="subtitle" style="margin-top:4px;font-size:10.5px;color:var(--amber);display:none;"></div>
 
-      <div class="seg-bar full" style="margin-top:5px;" role="tablist" aria-label="Simulation panel mode">
+      <div class="underline-tabs" role="tablist" aria-label="Simulation panel mode">
         <button id="tab-telemetry" class="btn active" type="button" role="tab">Telemetry &amp; Eval</button>
         <button id="tab-whatif" class="btn" type="button" role="tab">What-If Re-Run</button>
       </div>
@@ -339,21 +473,21 @@
       <div id="pane-telemetry">
         <h2>
           <span>Engagement Policy</span>
-          <label class="chk" style="text-transform:none; letter-spacing:0; font-weight:normal;">
+          <label class="chk inline-chk">
             <input type="checkbox" id="tog-ghost-compare" checked /> Overlay Both (C)
           </label>
         </h2>
-        <div id="policy-tabs" class="tabs-bar" style="margin-top:4px;"></div>
+        <div id="policy-tabs" class="tabs-bar"></div>
 
         <h2>Live Telemetry &amp; Hazard</h2>
-        <div id="live-status" class="subtitle" style="font-family:var(--font-mono); font-size:10.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-bottom:2px;">t = 0.0s</div>
-        <div id="metrics-grid" class="metrics-grid"></div>
+        <div id="live-status">t = 0.0s</div>
         <div id="delta-box" class="delta-box" style="display:none;"></div>
+        <div id="metrics-grid" class="metrics-grid"></div>
 
         <div id="optimizer-section" style="display:none;">
           <h2>
             <span>Safe-Window Cost Profile</span>
-            <span class="subtitle" style="text-transform:none; letter-spacing:0;">click bar to focus</span>
+            <span class="subtitle" style="text-transform:none; letter-spacing:0; font-weight:400;">click bar to focus</span>
           </h2>
           <div id="cand-chart" class="cand-chart"></div>
         </div>
@@ -427,7 +561,7 @@
     </div>
   </div>
 
-  <!-- RIGHT PANEL: Grouped Layers, Camera Presets, Z-Scale & Collapsible Reference -->
+  <!-- RIGHT PANEL: Camera Keypad, Collapsible Tactical Layer Chips, Z-Scale & Reference -->
   <div id="top-right" class="panel hud-panel">
     <div class="header-row">
       <h1 class="panel-kicker">3D Controls &amp; Layers</h1>
@@ -438,60 +572,78 @@
     </div>
 
     <div class="panel-body">
-      <div class="layer-group">
-        <div class="layer-group-title">Terrain &amp; Scene</div>
-        <div class="toggles">
-          <label class="chk"><input type="checkbox" id="tog-imagery" checked /> Satellite Drape</label>
-          <label class="chk"><input type="checkbox" id="tog-buildings" checked /> Buildings</label>
-          <label class="chk"><input type="checkbox" id="tog-roads" checked /> Roads (OSM)</label>
-          <label class="chk"><input type="checkbox" id="tog-road-barriers" checked /> Road Closures</label>
-          <label class="chk"><input type="checkbox" id="tog-metric-scale" /> 1:1 Metric Scale</label>
-          <label class="chk full-row">
-            <span class="chk-left"><input type="checkbox" id="tog-glb-assets" checked /> 3D GLB Models</span>
-            <span id="glb-asset-status"></span>
-          </label>
-        </div>
-      </div>
-
-      <div class="layer-group">
-        <div class="layer-group-title">Tracks &amp; Analysis</div>
-        <div class="toggles">
-          <label class="chk" title="Ground-truth trajectory (EXERCISE_TRUTH)"><input type="checkbox" id="tog-truth" checked /> Truth Path</label>
-          <label class="chk" title="Radar observation track (EXERCISE_OBS)"><input type="checkbox" id="tog-obs" checked /> Radar Obs</label>
-          <label class="chk"><input type="checkbox" id="tog-coverage" checked /> Radar LOS Fan</label>
-          <label class="chk"><input type="checkbox" id="tog-wind" checked /> Wind Arrows</label>
-          <label class="chk"><input type="checkbox" id="tog-optimizer" checked /> Safe Windows</label>
-          <label class="chk"><input type="checkbox" id="tog-shrapnel" checked /> Shrapnel &amp; Ellipse</label>
-          <label class="chk"><input type="checkbox" id="tog-guides" checked /> Path Guides</label>
-        </div>
-      </div>
-
-      <h2>Camera Presets (1–6 · WASD)</h2>
-      <div class="cam-row">
-        <button class="btn" id="cam-overview" type="button">1 Overview</button>
-        <button class="btn" id="cam-intercept" type="button">2 Intercept</button>
-        <button class="btn" id="cam-radar" type="button">3 Radar</button>
-        <button class="btn" id="cam-follow" type="button">4 Threat</button>
-        <button class="btn" id="cam-impact" type="button">5 Impacts</button>
-        <button class="btn" id="cam-topdown" type="button">6 Top-Down</button>
-      </div>
-
-      <h2>
-        <span>Visual Z-Scale (Display Only)</span>
-        <span id="zscale-val" class="subtitle" style="font-family:var(--font-mono);">1.0×</span>
+      <h2 style="margin-top:6px; border-top:none; padding-top:0;">
+        <span>Camera Presets</span>
+        <span class="subtitle" style="text-transform:none; letter-spacing:0; font-family:var(--font-mono); font-size:9.5px;">1–6 · WASD</span>
       </h2>
-      <div class="slider-row">
-        <input type="range" id="zscale-slider" aria-label="Visual vertical exaggeration" min="1" max="3" step="0.25" value="1" />
+      <div class="cam-row">
+        <button class="btn" id="cam-overview" type="button"><span class="kbd">1</span> Overview</button>
+        <button class="btn" id="cam-intercept" type="button"><span class="kbd">2</span> Intercept</button>
+        <button class="btn" id="cam-radar" type="button"><span class="kbd">3</span> Radar</button>
+        <button class="btn" id="cam-follow" type="button"><span class="kbd">4</span> Threat</button>
+        <button class="btn" id="cam-impact" type="button"><span class="kbd">5</span> Impacts</button>
+        <button class="btn" id="cam-topdown" type="button"><span class="kbd">6</span> Top-Down</button>
       </div>
 
-      <details class="hud-disclosure">
-        <summary>Wind Profile (ERA5 Derived)</summary>
+      <details class="hud-disclosure" open>
+        <summary>Tracks &amp; Tactical Overlays</summary>
         <div class="disclosure-body">
-          <div id="wind-table" class="subtitle"></div>
+          <div class="toggles">
+            <label class="chk" title="Ground-truth trajectory (EXERCISE_TRUTH)"><input type="checkbox" id="tog-truth" checked /> Truth Path</label>
+            <label class="chk" title="Radar observation track (EXERCISE_OBS)"><input type="checkbox" id="tog-obs" checked /> Radar Obs</label>
+            <label class="chk"><input type="checkbox" id="tog-coverage" checked /> Radar LOS Fan</label>
+            <label class="chk"><input type="checkbox" id="tog-wind" checked /> Wind Flow</label>
+            <label class="chk"><input type="checkbox" id="tog-optimizer" checked /> Safe Windows</label>
+            <label class="chk"><input type="checkbox" id="tog-shrapnel" checked /> Shrapnel</label>
+            <label class="chk"><input type="checkbox" id="tog-guides" checked /> Path Guides</label>
+            <label class="chk"><input type="checkbox" id="tog-callouts" checked /> 3D Callouts</label>
+            <label class="chk full-row"><span class="chk-left"><input type="checkbox" id="tog-autoslow" checked /> Auto Slow-Mo at Intercept</span><span class="subtitle" style="font-family:var(--font-mono);font-size:9.5px;">0.25×</span></label>
+          </div>
         </div>
       </details>
 
       <details class="hud-disclosure" open>
+        <summary>Terrain &amp; Scene</summary>
+        <div class="disclosure-body">
+          <div class="toggles">
+            <label class="chk"><input type="checkbox" id="tog-imagery" checked /> Satellite Drape</label>
+            <label class="chk"><input type="checkbox" id="tog-buildings" checked /> Buildings</label>
+            <label class="chk"><input type="checkbox" id="tog-roads" checked /> Roads (OSM)</label>
+            <label class="chk"><input type="checkbox" id="tog-road-barriers" checked /> Road Closures</label>
+            <label class="chk"><input type="checkbox" id="tog-metric-scale" /> 1:1 Metric</label>
+            <label class="chk"><input type="checkbox" id="tog-gtao" checked /> Contact AO</label>
+            <label class="chk"><input type="checkbox" id="tog-bloom" /> Bloom</label>
+            <label class="chk full-row">
+              <span class="chk-left"><input type="checkbox" id="tog-glb-assets" checked /> 3D GLB Models</span>
+              <span id="glb-asset-status"></span>
+            </label>
+            <label class="chk full-row" title="Stream Google Photorealistic 3D Tiles or local OGC 3D Tileset">
+              <span class="chk-left"><input type="checkbox" id="tog-tiles3d" /> Photorealistic 3D Tiles</span>
+              <span style="display:inline-flex;align-items:center;gap:4px;">
+                <span id="tiles3d-status" style="font-family:var(--font-mono);font-size:9.5px;color:var(--muted);">Offline</span>
+                <button id="btn-tiles3d-cfg" class="icon-btn" type="button" style="padding:0 5px;font-size:10px;" title="Configure Google Maps API key or OGC 3D Tiles URL">⚙</button>
+              </span>
+            </label>
+          </div>
+        </div>
+      </details>
+
+      <details class="hud-disclosure">
+        <summary>Display &amp; Wind Reference</summary>
+        <div class="disclosure-body">
+          <div style="display:flex;align-items:center;justify-content:space-between;font-size:10px;color:var(--muted);margin-bottom:2px;">
+            <span>Visual Z-Scale (Display Only)</span>
+            <span id="zscale-val" style="font-family:var(--font-mono);color:var(--cyan);">1.0×</span>
+          </div>
+          <div class="slider-row" style="margin-bottom:8px;">
+            <input type="range" id="zscale-slider" aria-label="Visual vertical exaggeration" min="1" max="3" step="0.25" value="1" />
+          </div>
+          <div style="font-size:9.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted);margin-bottom:4px;">Wind Profile (ERA5 Derived)</div>
+          <div id="wind-table" class="subtitle"></div>
+        </div>
+      </details>
+
+      <details class="hud-disclosure">
         <summary>Color Key (Click 3D Impacts)</summary>
         <div class="disclosure-body">
           <div class="legend">
@@ -523,11 +675,27 @@
     <div class="event-bookmarks">
       <div id="bookmark-pills" class="bookmark-pills"></div>
       <div class="shader-group">
+        <span class="shader-label">Sky</span>
+        <div class="seg-bar" role="group" aria-label="Atmosphere lighting preset">
+          <button class="btn active" type="button" data-sky-preset="day">Day</button>
+          <button class="btn" type="button" data-sky-preset="dusk">Dusk</button>
+          <button class="btn" type="button" data-sky-preset="night">Night</button>
+        </div>
+      </div>
+      <div class="shader-group">
         <span class="shader-label">Buildings</span>
         <div class="seg-bar" role="group" aria-label="Building shading mode">
-          <button class="btn active" type="button" data-bld-mode="0">Dusk</button>
+          <button class="btn active" type="button" data-bld-mode="0">Realistic</button>
           <button class="btn" type="button" data-bld-mode="1">Height</button>
           <button class="btn" type="button" data-bld-mode="2">Provenance</button>
+        </div>
+      </div>
+      <div class="shader-group">
+        <span class="shader-label">Quality</span>
+        <div class="seg-bar" role="group" aria-label="Rendering quality preset">
+          <button class="btn" type="button" data-quality="perf">Perf</button>
+          <button class="btn active" type="button" data-quality="high">High</button>
+          <button class="btn" type="button" data-quality="ultra">Ultra</button>
         </div>
       </div>
       <div class="kbd-hints">Space: Play · ←/→: Step · 1–6: Cam · C: Compare · H: HUD</div>
@@ -537,6 +705,7 @@
       <button class="btn active" id="btn-play" type="button" title="Play / Pause (Space)">Pause</button>
       <button class="btn" id="btn-step-fwd" type="button" title="Step +0.2s (Right Arrow)">+0.2s ▶</button>
       <button class="btn" id="btn-reset" type="button" title="Reset (R)">Reset</button>
+      <button class="btn" id="btn-rec-clip" type="button" title="Record 60 FPS WebM debrief clip">● Rec</button>
       <select class="btn" id="speed-select" aria-label="Playback speed">
         <option value="0.1">0.1× Slow-Mo</option>
         <option value="0.25">0.25×</option>

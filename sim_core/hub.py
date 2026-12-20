@@ -31,6 +31,7 @@ from .http_base import (
     json_response,
     serve_shared_viewer_asset,
     serve_three_vendor,
+    serve_tiles3d_vendor,
     verify_worker_secret,
 )
 from .sim_assets import SimAssetCatalogStore, serve_sim_assets_route
@@ -233,6 +234,10 @@ class HubRouter:
             return int(HTTPStatus.NO_CONTENT), "image/x-icon", b""
         if method == "GET" and req_path.startswith("/vendor/three/"):
             res = serve_three_vendor(req_path)
+            if res is not None:
+                return res
+        if method == "GET" and req_path.startswith("/vendor/3d-tiles-renderer/"):
+            res = serve_tiles3d_vendor(req_path)
             if res is not None:
                 return res
         shared_res = serve_shared_viewer_asset(req_path)

@@ -414,6 +414,26 @@ tasks:
         EMAD_TRELLIS_PORT={{.PORT | default "8890"}}
         /opt/trellis-env/bin/python /mnt/c/Users/saleh/Desktop/c4isr-systems/scripts/trellis_worker/server.py
 
+  assets:blender:prep:
+    desc: Normalize a Blender/FBX/OBJ/GLB asset to EMAD's +Z/meter/pivot spec (INPUT=path ROLE=radar OUT=tmp/radar.glb)
+    requires:
+      vars: [INPUT, ROLE, OUT]
+    cmds:
+      - '{{.BLENDER_BIN | default "blender"}} --background --factory-startup --python-exit-code 1 --python tools/blender-worker/prep_asset.py -- --input "{{.INPUT}}" --role "{{.ROLE}}" --output "{{.OUT}}"{{if .ROTATE_Z}} --rotate-z-deg {{.ROTATE_Z}}{{end}}{{if .CHAIN}} --chain-emad-pipeline{{end}}'
+
+  assets:blender:render-replay:
+    desc: Render a 4K Cycles executive briefing frame from an EMAD replay.json (REPLAY=path OUT=tmp/briefing.png)
+    requires:
+      vars: [REPLAY, OUT]
+    cmds:
+      - '{{.BLENDER_BIN | default "blender"}} --background --factory-startup --python-exit-code 1 --python tools/blender-worker/render_replay.py -- --replay "{{.REPLAY}}" --output "{{.OUT}}"{{if .TERRAIN}} --terrain "{{.TERRAIN}}"{{end}}{{if .POLICY}} --policy "{{.POLICY}}"{{end}}'
+
+  assets:blender:validate:
+    desc: Run EMAD asset validator tests and verify Blender worker spec JSON
+    cmds:
+      - node --test apps/emad-asset-validator/validator.test.mjs
+      - node -e "JSON.parse(require('fs').readFileSync('tools/blender-worker/specs/sim_assets_spec.json','utf8')); console.log('sim_assets_spec.json OK');"
+
   simulation:runtime:build:
     desc: Build the independent headless simulation runtime (use -describe to inspect its build)
     cmds:

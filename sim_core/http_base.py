@@ -17,9 +17,11 @@ from urllib.parse import unquote, urlparse
 REPO_ROOT = Path(__file__).resolve().parents[1]
 THREE_ROOT = REPO_ROOT / "apps" / "operator-ui" / "node_modules" / "three"
 VIEWER_SHARED_ROOT = Path(__file__).resolve().parent / "viewer_shared"
+TILES3D_VENDOR_ROOT = Path(__file__).resolve().parent / "vendor" / "3d-tiles-renderer"
 
 mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("application/javascript", ".mjs")
+mimetypes.add_type("application/wasm", ".wasm")
 mimetypes.add_type("model/gltf-binary", ".glb")
 
 
@@ -60,7 +62,23 @@ def serve_three_vendor(req_path: str) -> tuple[int, str, bytes] | None:
         target.relative_to(THREE_ROOT.resolve())
     except ValueError:
         return int(HTTPStatus.FORBIDDEN), "text/plain; charset=utf-8", b"Forbidden"
-    return file_response(target, "application/javascript")
+    ctype = "application/wasm" if target.suffix.lower() == ".wasm" else "application/javascript"
+    return file_response(target, ctype)
+
+
+def serve_tiles3d_vendor(req_path: str) -> tuple[int, str, bytes] | None:
+    if not req_path.startswith("/vendor/3d-tiles-renderer/"):
+        return None
+    rel = req_path[len("/vendor/3d-tiles-renderer/") :]
+    if not rel or ".." in rel:
+        return int(HTTPStatus.FORBIDDEN), "text/plain; charset=utf-8", b"Forbidden"
+    target = (TILES3D_VENDOR_ROOT / rel).resolve()
+    try:
+        target.relative_to(TILES3D_VENDOR_ROOT.resolve())
+    except ValueError:
+        return int(HTTPStatus.FORBIDDEN), "text/plain; charset=utf-8", b"Forbidden"
+    ctype = "application/wasm" if target.suffix.lower() == ".wasm" else "application/javascript"
+    return file_response(target, ctype)
 
 
 def serve_shared_viewer_asset(req_path: str) -> tuple[int, str, bytes] | None:

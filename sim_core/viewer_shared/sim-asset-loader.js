@@ -37,11 +37,25 @@ function cloneTemplateGroup(templateRoot, opts = {}) {
   root.traverse((obj) => {
     if (!obj.isMesh) return;
     if (obj.geometry) obj.geometry = obj.geometry.clone();
+    if (!ghost && !preview) {
+      obj.castShadow = true;
+      obj.receiveShadow = true;
+    }
     if (!obj.material) return;
 
     const applyMat = (orig) => {
       const m = cloneMaterialSafe(orig);
       const name = String(orig.name || '');
+      // Calibrate PBR response so GLB hulls catch the live sky PMREM IBL cleanly
+      if (m.isMeshStandardMaterial || m.isMeshPhysicalMaterial) {
+        m.envMapIntensity = ghost ? 0.4 : 1.15;
+        if (!m.roughnessMap && Number.isFinite(m.roughness)) {
+          m.roughness = THREE.MathUtils.clamp(m.roughness, 0.24, 0.84);
+        }
+        if (!m.metalnessMap && Number.isFinite(m.metalness) && m.metalness < 0.05) {
+          m.metalness = 0.14;
+        }
+      }
       if (ghost) {
         if (m.color) m.color.setHex(0x64748b);
         if (m.emissive) {
@@ -69,6 +83,57 @@ function cloneTemplateGroup(templateRoot, opts = {}) {
     obj.material = Array.isArray(obj.material) ? obj.material.map(applyMat) : applyMat(obj.material);
   });
   return root;
+}
+
+/** Attach lightweight aviation nav/strobe lights or rocket-motor exhaust cone to hero GLBs. */
+function attachVehicleFx(glbNode, role) {
+  const fx = { strobes: [], exhausts: [] };
+  if (!glbNode) return fx;
+  const box = new THREE.Box3().setFromObject(glbNode);
+  if (box.isEmpty()) return fx;
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  const r = String(role || '').toLowerCase();
+
+  if (r.includes('airliner') || r.includes('uav') || r.includes('cruise')) {
+    const dotR = Math.max(0.18, Math.min(size.x, size.z) * 0.045);
+    const mkDot = (col, x, y, z) => {
+      const m = new THREE.Mesh(
+        new THREE.SphereGeometry(dotR, 8, 6),
+        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.95, depthWrite: false }),
+      );
+      m.position.set(x, y, z);
+      m.userData.skipGtao = true;
+      glbNode.add(m);
+      return m;
+    };
+    const spanX = Math.max(size.x * 0.48, 0.5);
+    mkDot(0xff3344, center.x - spanX, center.y, center.z);
+    mkDot(0x22ee66, center.x + spanX, center.y, center.z);
+    const strobe = mkDot(0xffffff, center.x, box.max.y + dotR * 0.6, center.z);
+    fx.strobes.push(strobe);
+  }
+
+  if (r.includes('interceptor') || r.includes('ballistic') || r.includes('missile')) {
+    const flameLen = Math.max(1.2, Math.max(size.x, size.y, size.z) * 0.72);
+    const flameRad = Math.max(0.22, Math.min(size.x, size.y) * 0.24);
+    const coneGeom = new THREE.ConeGeometry(flameRad, flameLen, 10, 1, true);
+    coneGeom.rotateX(Math.PI / 2);
+    const coneMat = new THREE.MeshBasicMaterial({
+      color: 0xffb347,
+      transparent: true,
+      opacity: 0.78,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const flame = new THREE.Mesh(coneGeom, coneMat);
+    flame.position.set(center.x, center.y, box.min.z - flameLen * 0.45);
+    flame.userData.skipGtao = true;
+    glbNode.add(flame);
+    fx.exhausts.push(flame);
+  }
+  return fx;
 }
 
 export class SimAssetRegistry {
@@ -273,6 +338,28 @@ export class SimAssetRegistry {
         ? tacticalScaleOverride
         : Number(entry?.tacticalScaleDefault || 1.0);
 
+    const articulatedNodes = {};
+    if (glbNode) {
+      glbNode.traverse((child) => {
+        const n = String(child.name || '').toLowerCase();
+        if (!n) return;
+        if (!articulatedNodes.dish && (n === 'dish' || n.includes('radar_dish') || n.endsWith('_dish'))) {
+          articulatedNodes.dish = child;
+        }
+        if (!articulatedNodes.turret && (n === 'turret' || n.includes('turret'))) {
+          articulatedNodes.turret = child;
+        }
+        if (!articulatedNodes.launcher_rack && (n === 'launcher_rack' || n.includes('launcher_rack') || n.includes('canister'))) {
+          articulatedNodes.launcher_rack = child;
+        }
+        if (!articulatedNodes.rotor && (n === 'rotor' || n.includes('rotor'))) {
+          articulatedNodes.rotor = child;
+        }
+      });
+    }
+
+    const vehicleFx = !ghost && !preview ? attachVehicleFx(glbNode, role) : { strobes: [], exhausts: [] };
+    container.userData.articulatedNodes = articulatedNodes;
     container.userData._simAsset = {
       role,
       glbNode,
@@ -280,10 +367,29 @@ export class SimAssetRegistry {
       tacticalScale,
       metricScale: metricScaleOverride,
       tintTargets: Array.isArray(entry?.tintTargets) ? [...entry.tintTargets] : [],
+      articulatedNodes,
+      vehicleFx,
     };
     this._applyInstanceState(container);
     this.instances.add(container);
     return container;
+  }
+
+  /** Animate aviation double-flash strobes & rocket-motor afterburner flicker across all instances. */
+  updateVehicleFx(timeSec) {
+    const t = Number(timeSec) || 0;
+    const cycle = t % 1.25;
+    const strobeOn = (cycle < 0.08) || (cycle > 0.16 && cycle < 0.24);
+    const flicker = 0.85 + Math.sin(t * 42.0) * 0.15;
+    for (const grp of this.instances) {
+      const fx = grp.userData?._simAsset?.vehicleFx;
+      if (!fx) continue;
+      for (const s of fx.strobes) s.visible = strobeOn;
+      for (const e of fx.exhausts) {
+        e.scale.set(1, 1, flicker);
+        if (e.material) e.material.opacity = 0.62 + flicker * 0.24;
+      }
+    }
   }
 
   /**

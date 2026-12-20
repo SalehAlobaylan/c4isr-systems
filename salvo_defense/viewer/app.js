@@ -11,11 +11,20 @@ import {
   attachFreeFlyControls,
   buildCoastalWater,
   createSimRendererScene,
+  createTacticalComposer,
   disposeGroup,
   drapeImageryOnTerrain,
   enuToThree,
   loadTerrainObject,
 } from '../shared/scene-core.js';
+import {
+  createCanvasRecorder,
+  createConformedRoadMesh,
+  createSmokePlumeSystem,
+  createTrafficFlowLayer,
+  createUrbanPropsLayer,
+} from '../shared/tactical-fx.js';
+import { createTiles3DController } from '../shared/tiles3d-bridge.js';
 
 const API_BASE = (() => {
   const p = window.location.pathname;
@@ -147,17 +156,23 @@ async function main() {
   const statusEl = document.getElementById('status-line');
   const container = document.getElementById('viewport');
 
-  const { renderer, scene, camera, controls, fitSunShadow } = createSimRendererScene(container, {
-    clearColor: 0x071018,
-    fogDensity: 0.00003,
+  const { renderer, scene, camera, controls, fitSunShadow, setSkyPreset, getSkyPreset, setQualityPreset } = createSimRendererScene(container, {
+    skyPreset: 'day',
     far: 95000,
     maxPixelRatio: 1.5,
-    sunPosition: [2800, 6500, 2200],
   });
+  const composer = createTacticalComposer(renderer, scene, camera, { enabled: false, aoEnabled: true });
+  createCanvasRecorder(renderer.domElement, document.getElementById('btn-rec-clip'));
   let coastalWater = null;
+  let urbanPropsHandle = null;
+  let trafficFlowHandle = null;
+  let latestOriginLonLatH = null;
+  let latestTilesDefaultUrl = null;
+  const hazardSmoke = createSmokePlumeSystem();
 
   const groups = {
     terrain: new THREE.Group(),
+    tiles3d: new THREE.Group(),
     imagery: new THREE.Group(),
     buildings: new THREE.Group(),
     roads: new THREE.Group(),
@@ -171,32 +186,55 @@ async function main() {
     roadBarriers: new THREE.Group(),
   };
   Object.values(groups).forEach((g) => scene.add(g));
+
+  const tiles3dController = createTiles3DController({
+    checkboxEl: document.getElementById('tog-tiles3d'),
+    configBtnEl: document.getElementById('btn-tiles3d-cfg'),
+    statusEl: document.getElementById('tiles3d-status'),
+    camera,
+    renderer,
+    tilesGroup: groups.tiles3d,
+    getOrigin: () => latestOriginLonLatH,
+    getDefaultUrl: () => latestTilesDefaultUrl,
+    getHeaders: () => apiHeaders(),
+    onActiveChange: (active) => {
+      const bChk = document.getElementById('tog-buildings');
+      const iChk = document.getElementById('tog-imagery');
+      groups.buildings.visible = !active && (bChk ? bChk.checked : true);
+      groups.imagery.visible = !active && (iChk ? iChk.checked : true);
+    },
+  });
+  groups.hazards.add(hazardSmoke.group);
   let lastHazardSig = '';
   function renderWorldHazards(hazardsList) {
     const list = Array.isArray(hazardsList) ? hazardsList : [];
     const sig = list.map((h) => `${h.id}:${h.radiusM}:${h.kind}`).join('|');
-    if (sig === lastHazardSig && groups.hazards.children.length > 0) return;
+    if (sig === lastHazardSig && groups.hazards.children.length > 1) return;
     lastHazardSig = sig;
+    groups.hazards.remove(hazardSmoke.group);
     disposeGroup(groups.hazards);
+    hazardSmoke.clear();
+    groups.hazards.add(hazardSmoke.group);
     for (const hz of list) {
       if (!hz.centerEnu) continue;
       const hp = enuToThree(hz.centerEnu);
       const r = Math.max(80, Number(hz.radiusM || 450));
       if (hz.kind === 'thermal_smoke_plume') {
-        const topAgl = Math.max(200, Number(hz.plumeTopAglM || 650));
-        const plume = new THREE.Mesh(
-          new THREE.CylinderGeometry(r * 1.15, r * 0.82, topAgl, 28, 1, false),
-          new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.22, depthWrite: false, side: THREE.DoubleSide })
-        );
-        plume.position.set(hp.x, hp.y + topAgl * 0.5, hp.z);
-        groups.hazards.add(plume);
-        const ember = new THREE.Mesh(
-          new THREE.CircleGeometry(r * 0.45, 24),
-          new THREE.MeshBasicMaterial({ color: 0xff5722, transparent: true, opacity: 0.36, side: THREE.DoubleSide, depthWrite: false })
-        );
-        ember.rotation.x = -Math.PI / 2;
-        ember.position.set(hp.x, hp.y + 8, hp.z);
-        groups.hazards.add(ember);
+        hazardSmoke.addEmitter({
+          origin: new THREE.Vector3(hp.x, hp.y + 8, hp.z),
+          windVec: new THREE.Vector3(7.5, 0, -2.5),
+          startTimeS: 0,
+          puffCount: 14,
+          lifetimeS: 10.5,
+          baseScale: Math.min(85, r * 0.22),
+          maxScale: Math.min(260, r * 0.65),
+          riseSpeed: 18,
+          colorHex: 0x4b4744,
+          maxOpacity: 0.44,
+        });
+        const ring = makeCircle(r * 0.55, 0xd97706, 9);
+        ring.position.copy(hp);
+        groups.hazards.add(ring);
       } else {
         const col = hz.kind === 'flood_closure' ? 0x0ea5e9 : 0xe11d48;
         const ring = makeCircle(r, col, 10);
@@ -204,8 +242,9 @@ async function main() {
         groups.hazards.add(ring);
         const disc = new THREE.Mesh(
           new THREE.CircleGeometry(r, 36),
-          new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false })
+          new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.14, side: THREE.DoubleSide, depthWrite: false })
         );
+        disc.userData.skipGtao = true;
         disc.rotation.x = -Math.PI / 2;
         disc.position.set(hp.x, hp.y + 7, hp.z);
         groups.hazards.add(disc);
@@ -292,18 +331,25 @@ async function main() {
       headers: apiHeaders(),
       fallbackBuildings: rep.viewerContext.buildings || [],
       targetGroup: groups.buildings,
-      options: { opacity: 0.84, colorMode: buildingColorMode },
+      options: { opacity: 1.0, colorMode: buildingColorMode, nightFactor: getSkyPreset().nightFactor },
     });
 
-    const rSegs = [];
-    for (const rd of rep.viewerContext.roads || []) {
-      const pts = rd.points;
-      for (let i = 0; i < pts.length - 1; i++) rSegs.push(pts[i][0], pts[i][2], -pts[i][1], pts[i + 1][0], pts[i + 1][2], -pts[i + 1][1]);
+    latestOriginLonLatH = rep.viewerContext?.origin || null;
+    latestTilesDefaultUrl = ep.jobId ? `${API_BASE}/runs/${encodeURIComponent(ep.jobId)}/tiles3d/tileset.json` : null;
+    await tiles3dController.refreshForRun();
+
+    const roadsList = rep.viewerContext.roads || [];
+    const roadMesh = createConformedRoadMesh(roadsList, { widthM: 5.8, yLift: 0.6 });
+    if (roadMesh) groups.roads.add(roadMesh);
+    urbanPropsHandle = createUrbanPropsLayer(roadsList, { maxPalms: 700, maxPoles: 550 });
+    if (urbanPropsHandle) {
+      urbanPropsHandle.setNightFactor(getSkyPreset().nightFactor);
+      groups.roads.add(urbanPropsHandle.group);
     }
-    if (rSegs.length) {
-      const rg = new THREE.BufferGeometry();
-      rg.setAttribute('position', new THREE.Float32BufferAttribute(rSegs, 3));
-      groups.roads.add(new THREE.LineSegments(rg, new THREE.LineBasicMaterial({ color: 0xffd27d, transparent: true, opacity: 0.28 })));
+    trafficFlowHandle = createTrafficFlowLayer(roadsList, { maxVehicles: 120 });
+    if (trafficFlowHandle) {
+      trafficFlowHandle.setNightFactor(getSkyPreset().nightFactor);
+      groups.roads.add(trafficFlowHandle.group);
     }
   }
 
@@ -1419,11 +1465,32 @@ async function main() {
     if (liveSession) void controlLiveSession('speed', playSpeed);
   };
   document.querySelectorAll('#dock button[data-cam]').forEach((b) => { b.onclick = () => moveCamera(b.dataset.cam); });
+  document.querySelectorAll('#dock button[data-sky-preset]').forEach((b) => {
+    b.onclick = () => {
+      const preset = b.dataset.skyPreset || 'day';
+      document.querySelectorAll('#dock button[data-sky-preset]').forEach((x) => x.classList.toggle('active', x === b));
+      const applied = setSkyPreset(preset);
+      const nf = applied?.nightFactor ?? 0;
+      buildingsHandle?.setNightFactor?.(nf);
+      urbanPropsHandle?.setNightFactor?.(nf);
+      trafficFlowHandle?.setNightFactor?.(nf);
+    };
+  });
+  const togGtao = document.getElementById('tog-gtao');
+  if (togGtao) togGtao.onchange = () => composer.setAoEnabled(togGtao.checked);
+
   document.querySelectorAll('#dock button[data-bld-mode]').forEach((b) => {
     b.onclick = () => {
       buildingColorMode = Number(b.dataset.bldMode) || 0;
       document.querySelectorAll('#dock button[data-bld-mode]').forEach((x) => x.classList.toggle('active', x === b));
       buildingsHandle?.setColorMode(buildingColorMode);
+    };
+  });
+  document.querySelectorAll('#dock button[data-quality]').forEach((b) => {
+    b.onclick = () => {
+      const q = b.dataset.quality || 'high';
+      document.querySelectorAll('#dock button[data-quality]').forEach((x) => x.classList.toggle('active', x === b));
+      setQualityPreset(q, composer);
     };
   });
 
@@ -1504,6 +1571,7 @@ async function main() {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
+    composer.setSize(window.innerWidth, window.innerHeight);
   });
 
   const activeMinimap = createActiveZoneMinimap({
@@ -1570,8 +1638,13 @@ async function main() {
         cameraEnu: [camera.position.x, -camera.position.z],
       });
     }
+    const wallSec = now * 0.001;
+    hazardSmoke.updateAtSimTime(wallSec);
+    if (trafficFlowHandle) trafficFlowHandle.update(wallSec);
+    salvoAssets.updateVehicleFx(wallSec);
+    tiles3dController.update(camera, renderer);
     controls.update();
-    renderer.render(scene, camera);
+    composer.render();
   }
   animate();
 
