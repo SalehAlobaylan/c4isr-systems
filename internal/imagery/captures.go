@@ -6,6 +6,7 @@ import (
 	"errors"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/analystscope"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/artifacts"
+	"github.com/SalehAlobaylan/c4isr-systems/internal/events"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/platform/access"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/platform/apperr"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/platform/capacity"
@@ -139,7 +140,19 @@ func (s *Service) SubmitCapture(ctx context.Context, in CaptureInput) (Capture, 
 	if e != nil {
 		return Capture{}, e
 	}
-	return s.Capture(ctx, id)
+	out, err := s.Capture(ctx, id)
+	if err == nil {
+		s.emitProcess(ctx, events.ProcessLifecycle{
+			EventTopic: events.TopicProcessQueued,
+			ProcessID:  out.ID,
+			SourceID:   out.SourceID,
+			Kind:       "imagery_capture",
+			Title:      "Imagery capture · " + out.Input.Scene.ProviderID,
+			Progress:   5,
+			Stage:      "Queued for pixel capture",
+		})
+	}
+	return out, err
 }
 func (s *Service) submitCapture(ctx context.Context, in CaptureInput) (Capture, error) {
 	if e := artifacts.Public(ctx, "imagery.jobs.submit"); e != nil {
@@ -260,6 +273,17 @@ func (s *Service) ClaimCapture(ctx context.Context) (Capture, error) {
 		out = v
 		return e
 	})
+	if e == nil {
+		s.emitProcess(ctx, events.ProcessLifecycle{
+			EventTopic: events.TopicProcessProgress,
+			ProcessID:  out.ID,
+			SourceID:   out.SourceID,
+			Kind:       "imagery_capture",
+			Title:      "Imagery capture · " + out.Input.Scene.ProviderID,
+			Progress:   20,
+			Stage:      "Capturing retained source pixels",
+		})
+	}
 	return out, e
 }
 func (s *Service) UpdateCapture(ctx context.Context, id, lease, progress string, result *CaptureResult, failed bool) error {
@@ -354,8 +378,31 @@ func (s *Service) UpdateCapture(ctx context.Context, id, lease, progress string,
 		return e
 	}
 	if failed || result != nil {
+		topic := events.TopicProcessCompleted
+		pct := 100.0
+		if failed {
+			topic = events.TopicProcessFailed
+			pct = 0
+		}
+		s.emitProcess(ctx, events.ProcessLifecycle{
+			EventTopic: topic,
+			ProcessID:  id,
+			Kind:       "imagery_capture",
+			Title:      "Imagery capture · " + id,
+			Progress:   pct,
+			Stage:      progress,
+			ErrorCode:  code,
+		})
 		return capacity.Settle(ctx, s.Pool, "capture:"+id+":"+lease)
 	}
+	s.emitProcess(ctx, events.ProcessLifecycle{
+		EventTopic: events.TopicProcessProgress,
+		ProcessID:  id,
+		Kind:       "imagery_capture",
+		Title:      "Imagery capture · " + id,
+		Progress:   55,
+		Stage:      progress,
+	})
 	return capacity.Renew(ctx, s.Pool, "capture:"+id+":"+lease, time.Now().Add(45*time.Second))
 }
 func (s *Service) ControlCapture(ctx context.Context, id, action string) (Capture, error) {
@@ -379,5 +426,17 @@ func (s *Service) ControlCapture(ctx context.Context, id, action string) (Captur
 	} else {
 		return Capture{}, apperr.Validation("unknown capture action")
 	}
-	return s.Capture(ctx, id)
+	updated, err := s.Capture(ctx, id)
+	if err == nil && action == "cancel" {
+		s.emitProcess(ctx, events.ProcessLifecycle{
+			EventTopic: events.TopicProcessCanceled,
+			ProcessID:  updated.ID,
+			SourceID:   updated.SourceID,
+			Kind:       "imagery_capture",
+			Title:      "Imagery capture · " + updated.Input.Scene.ProviderID,
+			Progress:   0,
+			Stage:      "Cancelled by analyst",
+		})
+	}
+	return updated, err
 }

@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/platform/geo"
 	"github.com/coder/websocket"
+	"math"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -18,6 +20,89 @@ const AISAdapter = "aisstream-position-v1"
 const AISURL = "wss://stream.aisstream.io/v0/stream"
 const AISReference = "https://aisstream.io/documentation"
 const AISDataset = "aisstream-position-reports"
+
+const (
+	AISWatchboxModeKeyframe = "keyframe_60s"
+	AISWatchboxModeBurst    = "swath_burst_raw"
+)
+
+type aisKeyframeState struct {
+	at       time.Time
+	speedKt  *float64
+	courseDg *float64
+}
+
+// AISKeyframeFilter implements EMAD's two-tier bandwidth-bounded AIS watchbox:
+//   - Tier 1 (keyframe_60s): retains 1 frame/MMSI every 60s, or immediately on
+//     |ΔSOG| > 1.5 kt, |ΔCOG| > 10°, or static Type 5/24 vessel metadata.
+//   - Tier 2 (swath_burst_raw): retains 100% raw frames during satellite overpass windows.
+type AISKeyframeFilter struct {
+	mu   sync.Mutex
+	mode string
+	last map[string]aisKeyframeState
+}
+
+func NewAISKeyframeFilter(mode string) *AISKeyframeFilter {
+	if mode != AISWatchboxModeBurst {
+		mode = AISWatchboxModeKeyframe
+	}
+	return &AISKeyframeFilter{mode: mode, last: map[string]aisKeyframeState{}}
+}
+
+func (f *AISKeyframeFilter) SetMode(mode string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if mode == AISWatchboxModeBurst {
+		f.mode = AISWatchboxModeBurst
+	} else {
+		f.mode = AISWatchboxModeKeyframe
+	}
+}
+
+func (f *AISKeyframeFilter) ShouldRetain(rec Record) bool {
+	if rec.Moving == nil {
+		return true
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.mode == AISWatchboxModeBurst {
+		return true
+	}
+	if staticMeta, ok := rec.Moving.Quality["staticMetadata"].(bool); ok && staticMeta {
+		return true
+	}
+	mmsi := rec.Moving.IdentityClaim
+	var speedKt *float64
+	if rec.Moving.SpeedMPS != nil {
+		v := *rec.Moving.SpeedMPS * 3600.0 / 1852.0
+		speedKt = &v
+	}
+	prev, exists := f.last[mmsi]
+	retain := !exists
+	if exists {
+		if rec.Moving.ObservedAt.Sub(prev.at) >= 60*time.Second {
+			retain = true
+		} else if speedKt != nil && prev.speedKt != nil && math.Abs(*speedKt-*prev.speedKt) > 1.5 {
+			retain = true
+		} else if rec.Moving.Course != nil && prev.courseDg != nil {
+			diff := math.Abs(*rec.Moving.Course - *prev.courseDg)
+			if diff > 180 {
+				diff = 360 - diff
+			}
+			if diff > 10.0 {
+				retain = true
+			}
+		}
+	}
+	if retain {
+		f.last[mmsi] = aisKeyframeState{
+			at:       rec.Moving.ObservedAt,
+			speedKt:  speedKt,
+			courseDg: rec.Moving.Course,
+		}
+	}
+	return retain
+}
 
 func DecodeAIS(raw []byte, in FetchRequest) (*Record, error) {
 	var frame struct {
@@ -32,6 +117,9 @@ func DecodeAIS(raw []byte, in FetchRequest) (*Record, error) {
 	fail := func() (*Record, error) { return nil, &RetrievalError{Code: "invalid_ais_frame"} }
 	if len(raw) > 65536 || json.Unmarshal(raw, &frame) != nil {
 		return fail()
+	}
+	if frame.MessageType == "ShipStaticData" || frame.MessageType == "StaticDataReport" {
+		return decodeAISStatic(raw, frame.MessageType, frame.Meta.MMSI, frame.Meta.ShipName, frame.Meta.Time, frame.Message[frame.MessageType], in)
 	}
 	if frame.MessageType != "PositionReport" && frame.MessageType != "StandardClassBPositionReport" && frame.MessageType != "ExtendedClassBPositionReport" {
 		return nil, nil
@@ -115,7 +203,7 @@ func (f *HTTPFetcher) fetchAIS(ctx context.Context, location Location, in FetchR
 		meta.HTTPStatus = response.StatusCode
 	}
 	b := in.Admission.Policy.AOI
-	sub, _ := json.Marshal(map[string]any{"APIKey": location.token, "BoundingBoxes": [][][]float64{{{b.South, b.West}, {b.North, b.East}}}, "FilterMessageTypes": []string{"PositionReport", "StandardClassBPositionReport", "ExtendedClassBPositionReport"}})
+	sub, _ := json.Marshal(map[string]any{"APIKey": location.token, "BoundingBoxes": [][][]float64{{{b.South, b.West}, {b.North, b.East}}}, "FilterMessageTypes": []string{"PositionReport", "StandardClassBPositionReport", "ExtendedClassBPositionReport", "ShipStaticData", "StaticDataReport"}})
 	write, cancel := context.WithTimeout(ctx, 2*time.Second)
 	err = conn.Write(write, websocket.MessageText, sub)
 	cancel()
@@ -188,4 +276,88 @@ func (f *HTTPFetcher) fetchAIS(ctx context.Context, location Location, in FetchR
 	meta.ResponseHash = hex.EncodeToString(h.Sum(nil))
 	meta.SelectionExcluded = p.ExcludedRecords
 	return p, meta, nil
+}
+
+// decodeAISStatic extracts AIS Type 5 (ShipStaticData) and Type 24 (StaticDataReport)
+// vessel dimensions (A+B length, C+D beam), IMO number, ship type, and static draught
+// for SAR hull-length matching and Dark Ship-to-Ship (STS) draught-delta verification.
+func decodeAISStatic(raw []byte, msgType string, mmsi int64, shipName, metaTime string, payload json.RawMessage, in FetchRequest) (*Record, error) {
+	fail := func() (*Record, error) { return nil, &RetrievalError{Code: "invalid_ais_frame"} }
+	var body struct {
+		UserID               int64    `json:"UserID"`
+		ImoNumber            int64    `json:"ImoNumber"`
+		CallSign             string   `json:"CallSign"`
+		Name                 string   `json:"Name"`
+		Type                 int      `json:"Type"`
+		MaximumStaticDraught *float64 `json:"MaximumStaticDraught"`
+		Dimension            struct {
+			A int `json:"A"`
+			B int `json:"B"`
+			C int `json:"C"`
+			D int `json:"D"`
+		} `json:"Dimension"`
+		Latitude  *float64 `json:"Latitude"`
+		Longitude *float64 `json:"Longitude"`
+	}
+	if json.Unmarshal(payload, &body) != nil || (body.UserID != 0 && body.UserID != mmsi) {
+		return fail()
+	}
+	at, err := time.Parse(time.RFC3339Nano, metaTime)
+	if err != nil {
+		at, err = time.Parse("2006-01-02 15:04:05.999999999 -0700 MST", metaTime)
+	}
+	if err != nil {
+		return fail()
+	}
+	name := strings.TrimSpace(body.Name)
+	if name == "" {
+		name = strings.TrimSpace(shipName)
+	}
+	claims := map[string]any{
+		"mmsi":           fmt.Sprintf("%09d", mmsi),
+		"shipName":       name,
+		"callSign":       strings.TrimSpace(body.CallSign),
+		"shipType":       body.Type,
+		"messageType":    msgType,
+		"identityStatus": "self_reported_not_verified",
+	}
+	if body.ImoNumber > 0 {
+		claims["imoNumber"] = body.ImoNumber
+	}
+	if length := body.Dimension.A + body.Dimension.B; length > 0 && length <= 500 {
+		claims["lengthMetres"] = length
+	}
+	if beam := body.Dimension.C + body.Dimension.D; beam > 0 && beam <= 100 {
+		claims["beamMetres"] = beam
+	}
+	if body.MaximumStaticDraught != nil && *body.MaximumStaticDraught > 0 && *body.MaximumStaticDraught <= 40 {
+		claims["draughtMetres"] = *body.MaximumStaticDraught
+	}
+	b := in.Admission.Policy.AOI
+	pos := geo.Point{Lng: (b.West + b.East) / 2, Lat: (b.South + b.North) / 2}
+	if body.Latitude != nil && body.Longitude != nil {
+		p := geo.Point{Lng: *body.Longitude, Lat: *body.Latitude}
+		if p.Valid() && within(b, p) {
+			pos = p
+		}
+	}
+	o := MovingObservation{
+		Kind:          "vessel",
+		IdentityClaim: fmt.Sprintf("%09d", mmsi),
+		ObservedAt:    at.UTC(),
+		Position:      pos,
+		Claims:        claims,
+		Quality: map[string]any{
+			"messageType":     msgType,
+			"staticMetadata":  true,
+			"upstreamLineage": "AISStream static vessel report (Type 5/24); self-reported dimensions and draught",
+		},
+	}
+	return &Record{
+		ProviderRecordID: fmt.Sprintf("mmsi-static:%09d:%s", mmsi, at.UTC().Format(time.RFC3339Nano)),
+		OriginalRecord:   append(json.RawMessage(nil), raw...),
+		ObservedAt:       &o.ObservedAt,
+		ReferenceURL:     AISReference,
+		Moving:           &o,
+	}, nil
 }

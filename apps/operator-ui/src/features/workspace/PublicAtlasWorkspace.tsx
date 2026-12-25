@@ -16,6 +16,9 @@ import {
 import { longitudeLatitude, pointerLabel } from '@/lib/internationalInput'
 import { useWorkspace } from '@/lib/workspaceContext'
 import { useRealtime } from '@/realtime/RealtimeProvider'
+import { annotationStore, exportAnnotationsGeoJSON, useTacticalAnnotations } from '@/stores/annotations'
+import { OperationalSolutionsPanel } from './map-panels/OperationalSolutionsPanel'
+import type { OperationalSolutionKind } from './map-panels/operationalClient'
 import { usePublicContext } from '@/features/public-context/usePublicContext'
 import { PublicContextPanel } from '@/features/public-context/PublicContextPanel'
 import { queryFor } from '@/features/public-context/filters'
@@ -79,6 +82,7 @@ import {
 import { useReadSnapshotRelease } from './useReadSnapshotRelease'
 import { toolNames, type MapTool, type WorkbenchSearch } from './WorkbenchContext'
 import { useCaseCitationBridge, type CaseCitationKind } from './map-panels/caseCitationBridge'
+import { ActiveProcessesBar } from './map-panels/ActiveProcessesBar'
 import { ContextualLegend } from './map-panels/ContextualLegend'
 import { LayersPanel, type LayerDisplayStatus, type LayersSubTab } from './map-panels/LayersPanel'
 import { MapCanvasHud } from './map-panels/MapCanvasHud'
@@ -221,7 +225,7 @@ export function PublicAtlasWorkspace() {
   const analyticalPointerRef = useRef<((p: [number, number]) => void) | null>(null)
   const updatePointer = useCallback((p: [number, number]) => {
     pointer.current = p
-    if (coordinateLabel.current) coordinateLabel.current.textContent = 'Pointer · ' + pointerLabel(p)
+    if (coordinateLabel.current) coordinateLabel.current.textContent = 'Cursor · ' + pointerLabel(p)
     analyticalPointerRef.current?.(p)
   }, [])
 
@@ -312,6 +316,23 @@ export function PublicAtlasWorkspace() {
   const [boundaryLevel, setBoundaryLevel] = useState<'auto' | 'country' | 'region'>('auto')
   const [proposalOverlay, setProposalOverlay] = useState<FeatureCollection>(empty)
   const [simOverlay, setSimOverlay] = useState<FeatureCollection>(empty)
+  const [operationalOverlays, setOperationalOverlays] = useState<
+    Partial<Record<OperationalSolutionKind, FeatureCollection>>
+  >({})
+  const [opsPickActive, setOpsPickActive] = useState(false)
+  const [opsPickedPoint, setOpsPickedPoint] = useState<[number, number] | null>(null)
+  const tacticalAnnotations = useTacticalAnnotations()
+  const annotationsOverlay = useMemo(
+    () => exportAnnotationsGeoJSON(tacticalAnnotations),
+    [tacticalAnnotations],
+  )
+  const operationalOverlay = useMemo<FeatureCollection>(() => {
+    const features = Object.values(operationalOverlays).flatMap((fc) => fc?.features ?? [])
+    return { type: 'FeatureCollection', features }
+  }, [operationalOverlays])
+  const operationalOverlayCount = Object.values(operationalOverlays).filter(
+    (fc) => Boolean(fc?.features?.length),
+  ).length
   const [simTool, setSimTool] = useState<SimPlacementTool>(null)
   const [covTool, setCovTool] = useState<CovPlacementTool>(null)
   const [salvoTool, setSalvoTool] = useState<SalvoPlacementTool>(null)
@@ -1274,7 +1295,7 @@ export function PublicAtlasWorkspace() {
   }, [search.selected, deepFeature, data.detail.data, externalDetail.data, scopeKey])
 
   const isSimPanelActive =
-    panels.drawerOpen &&
+    panels.hasDrawerOpen &&
     (panels.panel === 'simulate' ||
       panels.panel === 'coverage' ||
       panels.panel === 'salvo' ||
@@ -2205,6 +2226,13 @@ export function PublicAtlasWorkspace() {
         regionLabel: 'Hybrid place intelligence',
       }
     }
+    if (panels.panel === 'ops') {
+      return {
+        title: 'Operational Solutions',
+        subtitle: 'Roads · Maritime · Oil Slick · Desert · GNSS EW',
+        regionLabel: 'Operational solutions',
+      }
+    }
     if (tool) {
       return {
         title: toolNames[tool],
@@ -2503,6 +2531,8 @@ export function PublicAtlasWorkspace() {
               onReferenceOpacityChange={setReferenceOpacity}
               publicData={data}
               footprintCount={footprintCount}
+              operationalOverlayCount={operationalOverlayCount}
+              onClearOperationalOverlays={() => setOperationalOverlays({})}
             />
           )}
 
@@ -2541,9 +2571,11 @@ export function PublicAtlasWorkspace() {
               drawCount={draw.length}
               measurement={measurement}
               hasSketchArea={Boolean(sketchArea)}
+              sketch={sketch}
               coordinates={coordinates}
               radius={radius}
               subdivisions={collection(children.data).features}
+              onFocusPoint={(lng, lat) => cameraRef.current?.focus(lng, lat)}
               onSetMode={(nextMode) => {
                 setMode(nextMode)
                 setDraw([])
@@ -2578,6 +2610,8 @@ export function PublicAtlasWorkspace() {
             <SavedViewsPanel
               bookmarkName={bookmarkName}
               bookmarks={bookmarks}
+              activeLayers={layers}
+              activeScopeName={regionName}
               onBookmarkNameChange={setBookmarkName}
               onSaveView={saveView}
               onRestoreBookmark={(b) => {
@@ -2721,12 +2755,39 @@ export function PublicAtlasWorkspace() {
               />
             )
           })()}
+
+          {panels.panel === 'ops' && (
+            <OperationalSolutionsPanel
+              resource={session.resource}
+              viewportBounds={viewport}
+              activeOverlays={operationalOverlays}
+              opsPickActive={opsPickActive}
+              opsPickedPoint={opsPickedPoint}
+              onToggleOpsPick={setOpsPickActive}
+              onClearPickedPoint={() => setOpsPickedPoint(null)}
+              onOverlayChange={(kind, fc, bounds) => {
+                setOperationalOverlays((prev) => {
+                  const next = { ...prev }
+                  if (fc && fc.features.length > 0) next[kind] = fc
+                  else delete next[kind]
+                  return next
+                })
+                if (fc && bounds) {
+                  cameraRef.current?.fitBounds(bounds)
+                }
+              }}
+              onFocusPoint={(lng, lat) => cameraRef.current?.focus(lng, lat)}
+              onOpenWorldContextSim={() => panels.openPanel('simulate', '3D Simulation')}
+            />
+          )}
         </MapDrawer>
 
         {/* MAP CANVAS REGION */}
         <div className="public-map-canvas atlas-map-region">
           <AtlasCanvas
             proposalOverlay={proposalOverlay}
+            annotationsOverlay={annotationsOverlay}
+            operationalOverlay={operationalOverlay}
             simOverlay={
               panels.panel === 'simulate' ||
               panels.panel === 'coverage' ||
@@ -2742,6 +2803,11 @@ export function PublicAtlasWorkspace() {
               (panels.panel === 'bench' && benchPicking)
             }
             onSimClick={handleSimMapClick}
+            opsPickActive={panels.panel === 'ops' && opsPickActive}
+            onOpsPick={(pt) => {
+              setOpsPickedPoint(pt)
+              setOpsPickActive(false)
+            }}
             cameraRef={cameraRef}
             initialCamera={camera}
             onCamera={setCamera}
@@ -2969,6 +3035,7 @@ export function PublicAtlasWorkspace() {
             }
             onLocate={locate}
             onInspect={inspectRecord}
+            onRemoveAnnotation={(id) => annotationStore.remove(id)}
             onOpenPlaceIntel={() => panels.togglePanel('place-intel', 'Hybrid Place Intelligence')}
             onShowPixels={(id) => {
               setCaptureId(id)
@@ -3091,6 +3158,16 @@ export function PublicAtlasWorkspace() {
             onToggleOutageGraph={handleToggleOutageGraph}
             onOpenAoiCutout={() => setAoiCutoutOpen(true)}
             onOpenDeconstruct={handleOpenDeconstruct}
+            onPinAnnotationHere={(lng, lat) => {
+              annotationStore.add({
+                kind: 'note',
+                label: `Note @ ${lat.toFixed(4)}, ${lng.toFixed(4)}`,
+                colorToken: 'accent',
+                geometry: { type: 'Point', coordinates: [lng, lat] },
+              })
+              setCoordinates(`${lng.toFixed(5)}, ${lat.toFixed(5)}`)
+              panels.openPanel('tools', 'Map tools')
+            }}
             onZoomHere={(lng, lat) => cameraRef.current?.zoomToPoint(lng, lat, 2)}
           />
 
@@ -3135,13 +3212,28 @@ export function PublicAtlasWorkspace() {
         </div>
       </div>
 
+      {/* Global OGC-style Active Processes Bar docked above telemetry footer */}
+      <ActiveProcessesBar
+        onCancelProcess={async (proc) => {
+          if (proc.kind === 'imagery_capture') {
+            await api.cancelImageryCapture(proc.id)
+          } else if (proc.kind === 'imagery_analysis') {
+            await api.cancelImageryJob(proc.id)
+          }
+        }}
+        onInspectProcess={() => openLayersAt('imagery')}
+      />
+
       {/* Unified 28px In-Flow Telemetry, Trust & Shortcuts Strip (12px compliant) */}
       <footer className="map-telemetry-footer">
         <div className="map-footer-left">
-          <span ref={coordinateLabel} className="map-footer-mono">
-            Pointer · {pointerLabel(pointer.current)}
+          <span ref={coordinateLabel} className="map-footer-mono" aria-label="Cursor coordinates">
+            Cursor · {pointerLabel(pointer.current)}
           </span>
-          <span className="map-footer-mono map-footer-zoom" aria-label="Map zoom level">
+          <span className="map-footer-mono border-l border-edge pl-3" aria-label="Pinned analytical scope">
+            Scope · {regionName || 'World'}
+          </span>
+          <span className="map-footer-mono map-footer-zoom border-l border-edge pl-3" aria-label="Map zoom level">
             Z {camera.zoom.toFixed(1)}
           </span>
           {rasters.length > 0 && (

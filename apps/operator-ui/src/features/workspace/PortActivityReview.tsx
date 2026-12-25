@@ -2,6 +2,8 @@ import {useState, type FormEvent} from 'react'
 import {useAPI} from '@/lib/api'
 import type {components} from '@/lib/openapi.generated'
 import {useWorkspace} from '@/lib/workspaceContext'
+import {RetainedEvidenceFields} from './RetainedEvidenceFields'
+import {operationalClient, type OperationalSolutionRun} from './map-panels/operationalClient'
 
 type Release = components['schemas']['EnvironmentRelease']
 type Review = Awaited<ReturnType<ReturnType<typeof useAPI>['reviewPortActivity']>>
@@ -16,10 +18,12 @@ const comparisons = {
 
 export function PortActivityReview({release}: {release: Release}) {
   const api = useAPI()
-  const {signal} = useWorkspace()
+  const {signal, session} = useWorkspace()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [review, setReview] = useState<Review>()
+  const [sarCheck, setSarCheck] = useState<OperationalSolutionRun | null>(null)
+  const [sarBusy, setSarBusy] = useState(false)
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -57,16 +61,13 @@ export function PortActivityReview({release}: {release: Release}) {
     <p>Review a PortWatch daily export for one port. The baseline uses matching weekdays before the study period.</p>
     <form onSubmit={event => void submit(event)} onChange={() => setReview(undefined)}>
       <fieldset disabled={busy} className="space-y-2">
-        <label className="block">Source ID<input name="sourceId" className="atlas-field" maxLength={128} required /></label>
-        <label className="block">Reviewed admission ID<input name="admissionId" className="atlas-field" maxLength={128} required /></label>
-        <label className="block">Reviewed file SHA-256<input name="inputSha256" className="atlas-field" pattern="[A-Fa-f0-9]{64}" required /></label>
+        <RetainedEvidenceFields release={release} shaLabel="Reviewed file SHA-256" fileLabel="PortWatch daily JSON" />
         <label className="block">Port<select name="portId" className="atlas-field"><option value="port24">Jubail</option><option value="port2074">Jazan</option></select></label>
         <label className="block">Baseline start<input type="date" name="baselineFrom" className="atlas-field" defaultValue="2023-01-01" required /></label>
         <label className="block">Study start<input type="date" name="from" className="atlas-field" defaultValue="2024-01-01" required /></label>
         <label className="block">Study end, exclusive<input type="date" name="toExclusive" className="atlas-field" defaultValue="2025-01-01" required /></label>
         <label className="block">Minimum matching weekdays<input type="number" name="minimumWeekdays" className="atlas-field" defaultValue={4} min={2} max={30} required /></label>
         <label className="block">Consecutive days to confirm return<input type="number" name="consecutiveDays" className="atlas-field" defaultValue={3} min={1} max={30} required /></label>
-        <label className="block">PortWatch daily JSON<input name="file" type="file" className="atlas-field" accept=".json,application/json" required /></label>
         <button className="ux-button" type="submit">{busy ? 'Reading activity…' : 'Review activity'}</button>
       </fieldset>
     </form>
@@ -101,5 +102,39 @@ export function PortActivityReview({release}: {release: Release}) {
       <p>{review.attribution} · {review.productVersion}</p>
       <p className="break-all">Input SHA-256 <code>{review.inputSha256}</code></p>
     </section>}
+    <details className="mt-2">
+      <summary>Spoof-proof Sentinel-1 SAR physical hull cross-check (GEBCO_2026 + AIS Watchbox)</summary>
+      <div className="mt-2 space-y-2 text-xs">
+        <p className="ux-muted">
+          Compares physical SAR hulls inside port berths &amp; anchorages against AIS cooperative traffic to distinguish
+          true port disruptions from regional GNSS/AIS spoofing.
+        </p>
+        <button
+          type="button"
+          className="ux-button text-xs"
+          disabled={sarBusy}
+          onClick={async () => {
+            setSarBusy(true)
+            try {
+              setSarCheck(await operationalClient.runMaritimeMDA(session.resource, { corridor: 'jubail' }))
+            } catch (e) {
+              setError(e instanceof Error ? e.message : 'SAR hull cross-check unavailable.')
+            } finally {
+              setSarBusy(false)
+            }
+          }}
+        >
+          {sarBusy ? 'Running SAR hull count…' : 'Cross-check Jubail SAR vs AIS'}
+        </button>
+        {sarCheck && (
+          <p role="status" className="font-mono">
+            Matched: {String(sarCheck.summary.matchedCount ?? 0)} · Dark:{' '}
+            {String(sarCheck.summary.unmatchedDarkCount ?? 0)} · Ghost AIS:{' '}
+            {String(sarCheck.summary.ghostAisCount ?? 0)} · Dark STS:{' '}
+            {String(sarCheck.summary.darkStsCount ?? 0)} (AIS coverage: {String(sarCheck.summary.aisCoverageState)})
+          </p>
+        )}
+      </div>
+    </details>
   </details>
 }

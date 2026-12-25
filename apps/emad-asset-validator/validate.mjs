@@ -12,7 +12,11 @@ const decode = (uri, types) => {
   if (text.length > Math.ceil(MAX / 3) * 4 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(text)) fail('data_uri_budget_or_encoding')
   return Buffer.from(text, 'base64')
 }
-export async function validate(raw, media) {
+const ALLOWED_DRACO_EXTENSIONS = new Set(['KHR_draco_mesh_compression', 'EXT_meshopt_compression'])
+
+export async function validate(raw, media, options = {}) {
+  const profile = options?.profile ?? 'static'
+  if (!['static', 'draco-3dtiles', 'articulated'].includes(profile)) fail('unsupported_profile')
   if (!Buffer.isBuffer(raw) || raw.length < 1 || raw.length > MAX) fail('file_budget')
   let json, bin
   if (media === 'model/gltf-binary') {
@@ -38,13 +42,21 @@ export async function validate(raw, media) {
     if (depth > 32) fail('json_depth_budget')
     if (!v || typeof v !== 'object') return
     for (const [k, x] of Object.entries(v)) {
-      if ((k === 'extensions' && x && Object.keys(x).length) || ((k === 'extensionsUsed' || k === 'extensionsRequired') && x?.length)) fail('unsupported_extension')
+      if (k === 'extensions' && x && Object.keys(x).length) {
+        const names = Object.keys(x)
+        if (profile !== 'draco-3dtiles' || names.some((n) => !ALLOWED_DRACO_EXTENSIONS.has(n))) fail('unsupported_extension')
+      }
+      if ((k === 'extensionsUsed' || k === 'extensionsRequired') && x?.length) {
+        if (profile !== 'draco-3dtiles' || x.some((n) => !ALLOWED_DRACO_EXTENSIONS.has(n))) fail('unsupported_extension')
+      }
       if (k === 'uri' && (typeof x !== 'string' || !x.startsWith('data:'))) fail('external_resource_denied')
       walk(x, depth + 1)
     }
   }
   walk(d)
-  for (const name of ['animations', 'skins', 'cameras']) if (d[name]?.length) fail('static_profile_only')
+  const forbiddenTop = profile === 'articulated' ? ['skins', 'cameras'] : ['animations', 'skins', 'cameras']
+  for (const name of forbiddenTop) if (d[name]?.length) fail('static_profile_only')
+  if (profile === 'articulated' && d.animations?.length > 16) fail('profile_array_budget')
   const buffers = list(d.buffers ?? [], 4).map((b, i) => {
     if (!integer(b.byteLength, 1, MAX)) fail('buffer_budget')
     const bytes = b.uri === undefined && i === 0 && bin ? bin : decode(b.uri, ['application/octet-stream', 'application/gltf-buffer'])

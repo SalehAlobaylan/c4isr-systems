@@ -111,6 +111,16 @@ func areaSubject(kind string) Subject {
 		return Subject{Label: "Infrastructure disruption", Confirmed: true}
 	case "crowd":
 		return Subject{Label: "Crowd area", Confirmed: true}
+	case "road_closure":
+		return Subject{Label: "Verified road-closure indicator", Confirmed: true}
+	case "dark_maritime":
+		return Subject{Label: "Unmatched maritime SAR contact", Confirmed: true}
+	case "oil_slick":
+		return Subject{Label: "Oil-slick drift threat cone", Confirmed: true}
+	case "desert_washout":
+		return Subject{Label: "Desert track washout indicator", Confirmed: true}
+	case "gnss_degradation":
+		return Subject{Label: "Navigation-quality degradation zone", Confirmed: true}
 	default:
 		// An unrecognised kind is still an event that reached a zone. Naming it
 		// as unidentified keeps the alert actionable without asserting a
@@ -132,6 +142,16 @@ func areaKindNoun(kind string) string {
 		return "infrastructure disruption"
 	case "crowd":
 		return "crowd concentration"
+	case "road_closure":
+		return "road-closure indicator"
+	case "dark_maritime":
+		return "unmatched maritime contact"
+	case "oil_slick":
+		return "oil-slick drift threat cone"
+	case "desert_washout":
+		return "desert track washout indicator"
+	case "gnss_degradation":
+		return "navigation-quality degradation zone"
 	default:
 		return "area event"
 	}

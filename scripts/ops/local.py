@@ -283,7 +283,7 @@ def preflight_dev(cfg, api_bin):
         pass
 
 
-def develop(cfg):
+def develop(cfg, with_sim=False):
     for port in [cfg['apiPort'], cfg['webPort']]:
         if not port_free(port):
             raise RuntimeError(f'Port {port} is occupied. Stop its existing development process or set a different port in private/local/config.json.')
@@ -333,9 +333,12 @@ def develop(cfg):
         # Launch the single unified Python Simulation Compute Hub (shares one biome
         # cache across sim, sensor_coverage, salvo_defense, and sim_bench) fronted by
         # Go's c4isr-server (/api/v1/sim-platform/*) with loopback worker-secret auth.
+        # Gated behind --with-sim so pure map/intel runs stay decoupled from Python sim workers.
         sim_port = int(cfg.get('simPort', 8765))
-        if PYTHON.exists() and port_free(sim_port):
+        sim_active = False
+        if with_sim and PYTHON.exists() and port_free(sim_port):
             worker([PYTHON, '-m', 'sim_core', 'service', '--host', '127.0.0.1', '--port', str(sim_port)], 'sim-core-hub')
+            sim_active = True
         # Launch Vite directly with Node so terminating this supervisor does not
         # leave a package-manager child holding the frontend port.
         processes.append(spawn(['node', ROOT / 'apps/operator-ui/node_modules/vite/bin/vite.js', ROOT / 'apps/operator-ui', '--host', '127.0.0.1', '--port', str(cfg['webPort']), '--strictPort'], dict(env, INIT_CWD=str(ROOT)), 'web'))
@@ -343,7 +346,8 @@ def develop(cfg):
         # it must not depend on a one-hour evaluation server or another API.
         if cfg['webPort'] != 5198 and port_free(5198):
             processes.append(spawn(['node', ROOT / 'scripts/ops/local_web_entry.mjs', '--port', '5198', '--target', f"http://127.0.0.1:{cfg['webPort']}"], env, 'web-entry'))
-        print(f"EMAD: http://127.0.0.1:{cfg['webPort']} · API: http://127.0.0.1:{cfg['apiPort']} · Unified Sim Hub: :{sim_port}", flush=True)
+        sim_banner = f"Unified Sim Hub: :{sim_port}" if sim_active else "Sim Hub: disabled (map-only)"
+        print(f"EMAD: http://127.0.0.1:{cfg['webPort']} · API: http://127.0.0.1:{cfg['apiPort']} · {sim_banner}", flush=True)
         print('Scoped '+product_profile(cfg)+' session. Other credentials: private/local/credentials. Logs: private/local/logs.', flush=True)
         while not done.wait(1):
             marker=PRIVATE/'stop-request.json'
@@ -427,11 +431,16 @@ def main():
     parser.add_argument('action', choices=['setup', 'dev', 'doctor', 'stop', 'rotate-expired'])
     parser.add_argument('--infrastructure-only', action='store_true')
     parser.add_argument('--profile', choices=['map','historical-full'], default=os.environ.get('C4ISR_PRODUCT_PROFILE','map'))
+    sim_group = parser.add_mutually_exclusive_group()
+    sim_group.add_argument('--with-sim', dest='with_sim', action='store_true', default=None, help='Also start the unified Python simulation compute hub (sim-core-hub)')
+    sim_group.add_argument('--no-sim', dest='with_sim', action='store_false', help='Keep map/intel startup decoupled from Python simulation services')
     args = parser.parse_args()
     cfg = configuration()
     cfg['profile'] = args.profile
+    env_sim = os.environ.get('C4ISR_WITH_SIM', '').lower() == 'true'
+    with_sim = args.with_sim if args.with_sim is not None else (args.profile == 'historical-full' or env_sim)
     if args.action == 'setup': setup(cfg, args.infrastructure_only)
-    elif args.action == 'dev': develop(cfg)
+    elif args.action == 'dev': develop(cfg, with_sim=with_sim)
     elif args.action == 'stop': stop_development(cfg)
     elif args.action == 'rotate-expired': rotate_expired(cfg)
     else: doctor(cfg)

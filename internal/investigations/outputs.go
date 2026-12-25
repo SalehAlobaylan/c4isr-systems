@@ -8,6 +8,9 @@ import (
 	"image/png"
 	"io"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -48,9 +51,17 @@ type OutputDependency struct {
 	Use             string              `json:"use"`
 	Rights          publicingest.Rights `json:"effectiveRights"`
 }
+type C2PAProvenance struct {
+	Mode            string    `json:"mode"` // c2pa_embedded_es256 | detached_manifest_v1
+	ClaimGenerator  string    `json:"claimGenerator"`
+	SourcePNGSHA256 string    `json:"sourcePngSha256"`
+	ManifestSHA256  string    `json:"manifestSha256"`
+	SignedAt        time.Time `json:"signedAt"`
+}
 type OutputManifest struct {
 	Brief           *BriefSnapshot       `json:"brief,omitempty"`
 	Environment     *EnvironmentSnapshot `json:"environment,omitempty"`
+	C2PA            *C2PAProvenance      `json:"c2pa,omitempty"`
 	RetainUntil     time.Time            `json:"retainUntil"`
 	Schema          string               `json:"schema"`
 	Case            Revision             `json:"case"`
@@ -666,6 +677,10 @@ func (s Service) stageOutput(ctx context.Context, id, media string, raw []byte, 
 		return o, apperr.Validation("foundation accepts JSON render plans or PNG figures; active HTML/archives require the T19 renderer")
 	}
 	hash := artifacts.Hash(raw)
+	var c2paProv *C2PAProvenance
+	if media == "image/png" {
+		raw, hash, c2paProv = finalizePNGC2PA(ctx, o, raw, hash)
+	}
 	if o.State == "READY" {
 		if o.RenderSHA256 != hash || o.MediaType != media {
 			return o, apperr.Conflict("render identity is immutable; freeze a new output for changed content")
@@ -729,7 +744,12 @@ func (s Service) stageOutput(ctx context.Context, id, media string, raw []byte, 
 		if live.State != "FROZEN" {
 			return apperr.Conflict("output no longer accepts bytes")
 		}
-		_, e = tx.Exec(ctx, `UPDATE composite_outputs SET state='READY',render_sha256=$2,media_type=$3,size_bytes=$4,object_key=$5,render_human_id=$6 WHERE id=$1`, id, hash, media, len(raw), key, func() string { p, _, _ := access.From(ctx); return p.HumanID }())
+		if c2paProv != nil {
+			c2paJSON, _ := json.Marshal(c2paProv)
+			_, e = tx.Exec(ctx, `UPDATE composite_outputs SET state='READY',render_sha256=$2,media_type=$3,size_bytes=$4,object_key=$5,render_human_id=$6,document=jsonb_set(document,'{c2pa}',$7::jsonb,true) WHERE id=$1`, id, hash, media, len(raw), key, func() string { p, _, _ := access.From(ctx); return p.HumanID }(), c2paJSON)
+		} else {
+			_, e = tx.Exec(ctx, `UPDATE composite_outputs SET state='READY',render_sha256=$2,media_type=$3,size_bytes=$4,object_key=$5,render_human_id=$6 WHERE id=$1`, id, hash, media, len(raw), key, func() string { p, _, _ := access.From(ctx); return p.HumanID }())
+		}
 		if e != nil {
 			return e
 		}
@@ -904,4 +924,97 @@ func (s Service) mountOutputs(r chi.Router) {
 			httpx.JSON(w, 200, map[string]string{"state": "TOMBSTONED"})
 		})
 	})
+}
+
+func buildC2PAProvenance(o Output, pngSHA256 string, mode string, at time.Time) C2PAProvenance {
+	envelope := map[string]any{
+		"title":           "EMAD Composite Intelligence Output · " + o.CaseID,
+		"format":          "image/png",
+		"claim_generator": "EMAD-C4ISR/1.0",
+		"assertions": []map[string]any{
+			{
+				"label": "emad.provenance.v1",
+				"data": map[string]any{
+					"outputId":        o.ID,
+					"caseId":          o.CaseID,
+					"revisionId":      o.RevisionID,
+					"contentDigest":   o.ContentDigest,
+					"renderSha256":    pngSHA256,
+					"purpose":         o.Manifest.Purpose,
+					"dependencyCount": len(o.Manifest.Dependencies),
+					"omissions":       o.Manifest.Omissions,
+				},
+			},
+		},
+	}
+	canon, _ := jsoncanon.Marshal(envelope)
+	return C2PAProvenance{
+		Mode:            mode,
+		ClaimGenerator:  "EMAD-C4ISR/1.0",
+		SourcePNGSHA256: pngSHA256,
+		ManifestSHA256:  artifacts.Hash(canon),
+		SignedAt:        at.UTC(),
+	}
+}
+
+func finalizePNGC2PA(ctx context.Context, o Output, raw []byte, hash string) ([]byte, string, *C2PAProvenance) {
+	now := time.Now().UTC()
+	keyPath := strings.TrimSpace(os.Getenv("EMAD_C2PA_KEY_PATH"))
+	certPath := strings.TrimSpace(os.Getenv("EMAD_C2PA_CERT_PATH"))
+	if keyPath != "" && certPath != "" {
+		if signed, ok := tryEmbedES256C2PA(ctx, o, raw, hash, keyPath, certPath); ok {
+			signedHash := artifacts.Hash(signed)
+			prov := buildC2PAProvenance(o, signedHash, "c2pa_embedded_es256", now)
+			return signed, signedHash, &prov
+		}
+	}
+	prov := buildC2PAProvenance(o, hash, "detached_manifest_v1", now)
+	return raw, hash, &prov
+}
+
+func tryEmbedES256C2PA(ctx context.Context, o Output, raw []byte, hash, keyPath, certPath string) ([]byte, bool) {
+	script := filepath.Join("scripts", "data", "sign_c2pa_briefing.py")
+	if _, err := os.Stat(script); err != nil {
+		return nil, false
+	}
+	dir, err := os.MkdirTemp("", "emad-c2pa-*")
+	if err != nil {
+		return nil, false
+	}
+	defer os.RemoveAll(dir)
+	inPNG := filepath.Join(dir, "in.png")
+	inManifest := filepath.Join(dir, "manifest.json")
+	outPNG := filepath.Join(dir, "out.png")
+	if err := os.WriteFile(inPNG, raw, 0o600); err != nil {
+		return nil, false
+	}
+	mRaw, _ := json.Marshal(map[string]any{
+		"schema":       "emad.composite-output.v1",
+		"title":        "EMAD Composite Output · " + o.CaseID,
+		"renderSha256": hash,
+		"limitations":  o.Manifest.Omissions,
+	})
+	if err := os.WriteFile(inManifest, mRaw, 0o600); err != nil {
+		return nil, false
+	}
+	py := strings.TrimSpace(os.Getenv("EMAD_PYTHON"))
+	if py == "" {
+		py = "python"
+	}
+	cmd := exec.CommandContext(ctx, py, script, "--png", inPNG, "--manifest", inManifest, "--out", outPNG, "--key", keyPath, "--cert", certPath)
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, false
+	}
+	var res struct {
+		Mode string `json:"mode"`
+	}
+	if json.Unmarshal(out, &res) != nil || res.Mode != "c2pa_embedded_es256" {
+		return nil, false
+	}
+	signed, err := os.ReadFile(outPNG)
+	if err != nil || len(signed) == 0 || len(signed) > 8<<20 {
+		return nil, false
+	}
+	return signed, true
 }

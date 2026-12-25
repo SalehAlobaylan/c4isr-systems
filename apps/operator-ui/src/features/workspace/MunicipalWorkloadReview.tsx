@@ -2,6 +2,7 @@ import {useState, type FormEvent} from 'react'
 import {useAPI} from '@/lib/api'
 import type {components} from '@/lib/openapi.generated'
 import {useWorkspace} from '@/lib/workspaceContext'
+import {RetainedEvidenceFields} from './RetainedEvidenceFields'
 
 type Release = components['schemas']['EnvironmentRelease']
 type Review = Awaited<ReturnType<ReturnType<typeof useAPI>['reviewMunicipalWorkload']>>
@@ -45,9 +46,17 @@ export function MunicipalWorkloadReview({release}: {release: Release}) {
     <p>Review the Q1 2026 municipal JSON as retrospective workload. The file is processed for this request.</p>
     <form onSubmit={event => void submit(event)}>
       <fieldset disabled={busy} className="space-y-2">
-        <label className="block">Source ID<input className="atlas-field" value={sourceId} onChange={event => {setSourceId(event.target.value); setReview(undefined)}} maxLength={128} required /></label>
-        <label className="block">Reviewed admission ID<input className="atlas-field" value={admissionId} onChange={event => {setAdmissionId(event.target.value); setReview(undefined)}} maxLength={128} required /></label>
-        <label className="block">Municipal Q1 JSON<input className="atlas-field" type="file" accept=".json,application/json" onChange={event => {setFile(event.target.files?.[0]); setReview(undefined)}} required /></label>
+        <RetainedEvidenceFields
+          release={release}
+          fileLabel="Municipal Q1 JSON"
+          includeSha256={false}
+          onValuesChange={(next) => {
+            setSourceId(next.sourceId)
+            setAdmissionId(next.admissionId)
+            setFile(next.file)
+            setReview(undefined)
+          }}
+        />
         <button className="ux-button" type="submit" disabled={!file || !sourceId.trim() || !admissionId.trim()}>
           {busy ? 'Reading workload…' : 'Review workload'}
         </button>

@@ -44,7 +44,8 @@ func mapFrame(ctx context.Context, pool *pgxpool.Pool, f Filters, zoom int, memb
 		b = *f.Bounds
 	}
 	size := 360 / math.Pow(2, float64(min(max(zoom, 0), 10)+2))
-	cte := historyQuery[:strings.Index(historyQuery, "\nSELECT (SELECT count(*)")]
+	baseQuery := selectHistoryQuery(f, "", false)
+	cte := baseQuery[:strings.Index(baseQuery, "\nSELECT (SELECT count(*)")]
 	query := cte + `,span AS(SELECT GREATEST($22::float8,(max(ST_X(display_position))-min(ST_X(display_position)))/40,(max(ST_Y(display_position))-min(ST_Y(display_position)))/40) size FROM filtered), cells AS(SELECT floor((ST_X(display_position)+180)/size) x,floor((ST_Y(display_position)+90)/size) y,count(*) n,count(*)FILTER(WHERE document#>>'{currentValidity,state}'='withdrawn_by_provider') withdrawn_inputs,count(*)FILTER(WHERE document#>>'{currentValidity,state}'='superseded_provider_report') superseded_inputs,avg(ST_X(display_position)) lng,avg(ST_Y(display_position)) lat FROM filtered,span WHERE display_position IS NOT NULL AND $14::int>0 AND $15::int>=0 GROUP BY 1,2)
  SELECT jsonb_build_object('type','FeatureCollection','features',COALESCE((SELECT jsonb_agg(jsonb_build_object('type','Feature','geometry',jsonb_build_object('type','Point','coordinates',jsonb_build_array(lng,lat)),'properties',jsonb_build_object('aggregate',true,'aggregateId',x::text||':'||y::text,'cellBounds',jsonb_build_array(x*(SELECT size FROM span)-180,y*(SELECT size FROM span)-90,(x+1)*(SELECT size FROM span)-180,(y+1)*(SELECT size FROM span)-90),'count',n,'currentWithdrawnReports',withdrawn_inputs,'supersededReports',superseded_inputs,'validityMeaning','Selected retained provider revisions; current validity is a separate annotation, not independent verification.','title',n||' retained reports','kind','aggregate'))) FROM cells),'[]'::jsonb),'total',(SELECT count(*) FROM filtered),'unlocated',(SELECT count(*) FROM filtered WHERE display_position IS NULL),'truncated',false)`
 	if individual {

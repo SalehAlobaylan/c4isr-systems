@@ -83,6 +83,20 @@ func DecodeOpenSky(raw []byte, in FetchRequest) (Page, error) {
 			continue
 		}
 		claims := map[string]any{"icao24": identity, "callsign": strings.TrimSpace(call), "registrationCountryInferredByProvider": country, "barometricAltitudeMetres": altitude, "onGround": onGround, "affiliation": "unassessed", "identityStatus": "provider_claim_not_verified"}
+		var verticalRate, geoAlt *float64
+		var squawk string
+		if json.Unmarshal(row[11], &verticalRate) == nil && verticalRate != nil && !math.IsNaN(*verticalRate) && !math.IsInf(*verticalRate, 0) {
+			claims["verticalRateMPS"] = *verticalRate
+		}
+		if json.Unmarshal(row[13], &geoAlt) == nil && geoAlt != nil && !math.IsNaN(*geoAlt) && !math.IsInf(*geoAlt, 0) {
+			claims["geometricAltitudeMetres"] = *geoAlt
+			if altitude != nil {
+				claims["baroGeomAltitudeDeltaMetres"] = *geoAlt - *altitude
+			}
+		}
+		if json.Unmarshal(row[14], &squawk) == nil && strings.TrimSpace(squawk) != "" {
+			claims["squawk"] = strings.TrimSpace(squawk)
+		}
 		quality := map[string]any{"positionSourceCode": positionSource, "providerSnapshotAt": at, "analystConfidence": nil, "upstreamLineage": "OpenSky aggregated receiver network; repeat snapshots are not independent corroboration"}
 		o := MovingObservation{Kind: "aircraft", IdentityClaim: identity, ObservedAt: t, Position: point, SpeedMPS: speed, Course: course, Claims: claims, Quality: quality}
 		if o.Validate(in.Now) != nil {

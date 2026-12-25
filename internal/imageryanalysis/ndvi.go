@@ -103,15 +103,26 @@ func valid(t Tile, i int) (float64, bool) {
 }
 
 type Parameters struct {
-	DeclineThreshold float64 `json:"declineThreshold"`
-	MinValidFraction float64 `json:"minValidFraction"`
+	DeclineThreshold   float64 `json:"declineThreshold"`
+	MinValidFraction   float64 `json:"minValidFraction"`
+	AllowCrossPlatform bool    `json:"allowCrossPlatform,omitempty"`
+	MaxSpanDays        int     `json:"maxSpanDays,omitempty"`
 }
 
 func (p Parameters) Validate() error {
-	if math.IsNaN(p.DeclineThreshold) || p.DeclineThreshold < .05 || p.DeclineThreshold > 1 || math.IsNaN(p.MinValidFraction) || p.MinValidFraction < .1 || p.MinValidFraction > 1 {
+	if math.IsNaN(p.DeclineThreshold) || p.DeclineThreshold < .05 || p.DeclineThreshold > 1 || math.IsNaN(p.MinValidFraction) || p.MinValidFraction < .1 || p.MinValidFraction > 1 || p.MaxSpanDays < 0 || p.MaxSpanDays > 730 {
 		return errors.New("invalid_analysis_parameters")
 	}
 	return nil
+}
+
+func sameConstellation(a, b string) bool {
+	if a == b {
+		return true
+	}
+	s2 := func(p string) bool { return p == "sentinel-2a" || p == "sentinel-2b" || p == "sentinel-2c" }
+	hls := func(p string) bool { return p == "hls-s30" || p == "hls-l30" || s2(p) }
+	return (s2(a) && s2(b)) || (hls(a) && hls(b))
 }
 
 type Result struct {
@@ -148,10 +159,15 @@ func Compare(ctx context.Context, before, after Tile, p Parameters) (Result, err
 	if before.Grid != after.Grid {
 		return result, errors.New("grid_alignment_mismatch")
 	}
-	if before.SceneID == after.SceneID || !after.AcquiredAt.After(before.AcquiredAt) || after.AcquiredAt.Sub(before.AcquiredAt) > 90*24*time.Hour {
+	maxSpan := 90 * 24 * time.Hour
+	if p.MaxSpanDays > 0 {
+		maxSpan = time.Duration(p.MaxSpanDays) * 24 * time.Hour
+	}
+	if before.SceneID == after.SceneID || !after.AcquiredAt.After(before.AcquiredAt) || after.AcquiredAt.Sub(before.AcquiredAt) > maxSpan {
 		return result, errors.New("scene_time_incomparable")
 	}
-	if before.Platform != after.Platform || before.Tile != after.Tile || before.Orbit != after.Orbit || before.ProcessingVersion != after.ProcessingVersion {
+	platformOK := before.Platform == after.Platform || (p.AllowCrossPlatform && sameConstellation(before.Platform, after.Platform))
+	if !platformOK || before.Tile != after.Tile || before.Orbit != after.Orbit || before.ProcessingVersion != after.ProcessingVersion {
 		return result, errors.New("radiometric_or_geometry_incomparable")
 	}
 	result = Result{Schema: "emad.ndvi-result.v1", Algorithm: Version, Parameters: p, Grid: before.Grid, BeforeScene: before.SceneID, AfterScene: after.SceneID, BeforeNDVI: make([]*float64, len(before.Red)), AfterNDVI: make([]*float64, len(before.Red)), Delta: make([]*float64, len(before.Red)), Synthetic: before.Synthetic || after.Synthetic, Limitations: []string{"NDVI difference is an environmental indicator, not verified vegetation loss or a causal assessment.", "Cloud/shadow/snow/saturated/unclassified and invalid pixels are excluded using supplied SCL; mask errors remain possible.", "Same grid, platform, tile, orbit and processing baseline required; seasonal/illumination/atmospheric differences remain.", "Angular output pixels do not imply constant ground resolution or a measured affected area.", "Retained prepared subsets and their input hashes reproduce this calculation; source-file hash claims are supplied by the preparer."}}

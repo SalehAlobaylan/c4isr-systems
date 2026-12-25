@@ -1,13 +1,17 @@
 package artifacts
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/platform/capacity"
+	"io"
 	"math"
+	"os"
 	"regexp"
+	"strconv"
 	"time"
 
 	"github.com/SalehAlobaylan/c4isr-systems/internal/platform/access"
@@ -153,6 +157,27 @@ func (s *Service) reservationPolicy(ctx context.Context, in Input) (publicingest
 var hashText = regexp.MustCompile(`^[0-9a-f]{64}$`)
 var requestKey = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
 
+func isRasterArtifactKind(kind string) bool {
+	switch kind {
+	case "imagery_cog", "imagery_pmtiles", "source_raster", "imagery_window":
+		return true
+	default:
+		return false
+	}
+}
+
+func sourceQuotaBytes(kind string) int64 {
+	if isRasterArtifactKind(kind) {
+		if raw := os.Getenv("C4ISR_SOURCE_RASTER_QUOTA_BYTES"); raw != "" {
+			if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n >= 512*1024*1024 {
+				return n
+			}
+		}
+		return 8 << 30 // 8 GiB default for multi-scene COG / PMTiles rasters
+	}
+	return 512 * 1024 * 1024
+}
+
 func (s *Service) Reserve(ctx context.Context, in Input) (Artifact, error) {
 	var a Artifact
 	if e := Write(ctx); e != nil {
@@ -161,16 +186,20 @@ func (s *Service) Reserve(ctx context.Context, in Input) (Artifact, error) {
 	if in.HorizontalAccuracyM != nil && (!(*in.HorizontalAccuracyM > 0) || math.IsNaN(*in.HorizontalAccuracyM) || math.IsInf(*in.HorizontalAccuracyM, 0)) {
 		return a, apperr.Validation("source-backed finite horizontal accuracy required")
 	}
-	if !hashText.MatchString(in.SHA256) || !requestKey.MatchString(in.RequestKey) || in.Bytes < 1 || in.Bytes > MaxBytes || len(in.Provenance) < 1 || len(in.Provenance) > 2000 || !in.RetainUntil.After(time.Now()) || in.RetainUntil.After(time.Now().Add(365*24*time.Hour)) {
+	maxSize := int64(MaxBytes)
+	if isRasterArtifactKind(in.Kind) {
+		maxSize = MaxRasterBytes
+	}
+	if !hashText.MatchString(in.SHA256) || !requestKey.MatchString(in.RequestKey) || in.Bytes < 1 || in.Bytes > maxSize || len(in.Provenance) < 1 || len(in.Provenance) > 2000 || !in.RetainUntil.After(time.Now()) || in.RetainUntil.After(time.Now().Add(365*24*time.Hour)) {
 		return a, apperr.Validation("invalid artifact hash, size, request key, provenance or retention")
 	}
 	switch in.MediaType {
-	case "application/json", "image/tiff", "image/jp2", "image/png":
+	case "application/json", "image/tiff", "image/jp2", "image/png", "application/vnd.pmtiles":
 	default:
 		return a, apperr.Validation("unsupported retained artifact type")
 	}
 	switch in.Kind {
-	case "imagery_subset", "analysis_result", "source_raster", "imagery_preview", "imagery_capture", "imagery_window":
+	case "imagery_subset", "analysis_result", "source_raster", "imagery_preview", "imagery_capture", "imagery_window", "imagery_cog", "imagery_pmtiles":
 	default:
 		return a, apperr.Validation("unsupported artifact kind")
 	}
@@ -213,7 +242,7 @@ func (s *Service) Reserve(ctx context.Context, in Input) (Artifact, error) {
 		if e := capacity.Check(ctx, tx, in.Bytes, ""); e != nil {
 			return e
 		}
-		if total+in.Bytes > 512*1024*1024 {
+		if total+in.Bytes > sourceQuotaBytes(in.Kind) {
 			return apperr.Conflict("source artifact quota exhausted")
 		}
 		_, e = tx.Exec(ctx, `INSERT INTO artifacts(id,source_id,admission_id,sha256,size_bytes,media_type,kind,object_key,document,state,retain_until)VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'PENDING',$10)`, a.ID, in.SourceID, a.AdmissionID, a.SHA256, a.Bytes, a.MediaType, a.Kind, a.ObjectKey, raw, a.RetainUntil)
@@ -326,6 +355,103 @@ func (s *Service) Read(ctx context.Context, id string) (Artifact, []byte, error)
 		return a, nil, e
 	}
 	return a, b, nil
+}
+
+// UploadStream stores large COG / PMTiles artifacts up to MaxRasterBytes (1 GiB)
+// from a seekable spool using RasterStore when available.
+func (s *Service) UploadStream(ctx context.Context, id string, body io.ReadSeeker, size int64) (Artifact, error) {
+	if e := Write(ctx); e != nil {
+		return Artifact{}, e
+	}
+	a, e := s.Get(ctx, id)
+	if e != nil {
+		return a, e
+	}
+	if a.State != "PENDING" && a.State != "READY" {
+		return a, apperr.Conflict("artifact is not uploadable")
+	}
+	if size != a.Bytes || !isRasterArtifactKind(a.Kind) {
+		return a, apperr.Validation("streaming upload requires exact reserved raster byte length")
+	}
+	if _, e = s.Policy(ctx, a.SourceID, a.AdmissionID); e != nil {
+		return a, e
+	}
+	rs, ok := s.Store.(RasterStore)
+	if !ok {
+		if size > MaxBytes {
+			return a, apperr.Conflict("streaming raster store unavailable for objects over 16 MiB")
+		}
+		if _, e = body.Seek(0, io.SeekStart); e != nil {
+			return a, e
+		}
+		buf, e := io.ReadAll(io.LimitReader(body, size+1))
+		if e != nil {
+			return a, e
+		}
+		return s.Upload(ctx, id, buf)
+	}
+	if e = rs.PutRaster(ctx, a.ObjectKey, body, size, a.SHA256, a.MediaType); e != nil {
+		return a, apperr.Conflict("retained raster storage unavailable")
+	}
+	if _, e = s.Policy(ctx, a.SourceID, a.AdmissionID); e != nil {
+		return a, e
+	}
+	if !a.RetainUntil.After(time.Now()) || (a.Rights.ExpiresAt != nil && !a.Rights.ExpiresAt.After(time.Now())) {
+		return a, apperr.Conflict("artifact retention expired during upload")
+	}
+	e = platformdb.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		policy, e := publicingest.LockPolicy(ctx, tx, a.SourceID, a.AdmissionID)
+		if e != nil {
+			return e
+		}
+		if !policy.Rights.RetainRaw {
+			return apperr.Forbidden("artifact retention no longer permitted")
+		}
+		if e = publicingest.RequireProfileProcessing(platformdb.UseTx(ctx, tx), s.Pool, policy); e != nil {
+			return e
+		}
+		tag, e := tx.Exec(ctx, `UPDATE artifacts SET state='READY' WHERE id=$1 AND state IN ('PENDING','READY')`, id)
+		if e != nil {
+			return e
+		}
+		if tag.RowsAffected() != 1 {
+			return apperr.Conflict("artifact state changed during upload")
+		}
+		return nil
+	})
+	if e != nil {
+		return a, e
+	}
+	return s.Get(ctx, id)
+}
+
+// OpenRange opens a full or byte-range stream for HTTP 206 COG / PMTiles reads.
+func (s *Service) OpenRange(ctx context.Context, id string, part *ByteRange) (Artifact, io.ReadCloser, error) {
+	a, e := s.Get(ctx, id)
+	if e != nil {
+		return a, nil, e
+	}
+	if e = s.usable(ctx, a); e != nil {
+		return a, nil, e
+	}
+	if rs, ok := s.Store.(RasterStore); ok {
+		rc, err := rs.OpenRaster(ctx, a.ObjectKey, a.Bytes, part)
+		if err != nil {
+			return a, nil, apperr.Conflict("retained object is unavailable or corrupt")
+		}
+		return a, rc, nil
+	}
+	b, e := s.Store.Get(ctx, a.ObjectKey, a.Bytes)
+	if e != nil || Hash(b) != a.SHA256 {
+		return a, nil, apperr.Conflict("retained object is unavailable or corrupt")
+	}
+	if part != nil {
+		if part.Start < 0 || part.End < part.Start || part.End >= int64(len(b)) {
+			return a, nil, apperr.Validation("byte range out of bounds")
+		}
+		b = b[part.Start : part.End+1]
+	}
+	return a, io.NopCloser(bytes.NewReader(b)), nil
 }
 func (s *Service) Delete(ctx context.Context, id string) error {
 	if e := Public(ctx, "sources.manage"); e != nil {

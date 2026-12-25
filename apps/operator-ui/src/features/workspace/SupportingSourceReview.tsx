@@ -2,6 +2,7 @@ import {useState, type FormEvent} from 'react'
 import {useAPI} from '@/lib/api'
 import type {components} from '@/lib/openapi.generated'
 import {useWorkspace} from '@/lib/workspaceContext'
+import {RetainedEvidenceFields} from './RetainedEvidenceFields'
 
 type Release = components['schemas']['EnvironmentRelease']
 type Result = components['schemas']['SupportingSourceReview']
@@ -49,11 +50,8 @@ export function SupportingSourceReview({release}: {release: Release}) {
     <summary>Supporting evidence replay</summary>
     <form onSubmit={event => void review(event)} onChange={() => {setResult(undefined); setError('')}}>
       <fieldset disabled={busy} className="space-y-2">
-        <label className="block">Source ID<input name="sourceId" className="atlas-field" maxLength={128} required /></label>
-        <label className="block">Reviewed admission ID<input name="admissionId" className="atlas-field" maxLength={128} required /></label>
-        <label className="block">Supporting package SHA-256<input name="inputSha256" className="atlas-field" pattern="[A-Fa-f0-9]{64}" required /></label>
+        <RetainedEvidenceFields release={release} shaLabel="Supporting package SHA-256" fileLabel="Reviewed supporting JSON" />
         <label className="block">Evidence cutoff in UTC<input name="knownAt" className="atlas-field" type="datetime-local" step={1} required /></label>
-        <label className="block">Reviewed supporting JSON<input name="file" type="file" className="atlas-field" accept=".json,application/json" required /></label>
         <button className="ux-button" type="submit">{busy ? 'Reviewing…' : 'Replay supporting evidence'}</button>
       </fieldset>
     </form>

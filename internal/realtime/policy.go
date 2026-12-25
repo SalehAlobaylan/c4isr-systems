@@ -24,6 +24,7 @@ var topicPermissions = map[string][]string{
 	"alert.created": {"alerts.read"}, "alert.acknowledged": {"alerts.read"}, "alert.resolved": {"alerts.read"}, "incident.created": {"incidents.read"}, "incident.updated": {"incidents.read"},
 	"mission.created": {"missions.read"}, "mission.updated": {"missions.read"}, "command.issued": {"commands.read"}, "command.status.changed": {"commands.read"}, "assessment.created": {"assessments.read"},
 	"scenario.run.started": {"scenarios.read"}, "scenario.run.updated": {"scenarios.read"}, "scenario.run.ended": {"scenarios.read"}, "entity.freshness.changed": {},
+	"process.queued": {"sources.read"}, "process.progress": {"sources.read"}, "process.completed": {"sources.read"}, "process.failed": {"sources.read"}, "process.canceled": {"sources.read"},
 }
 
 func policy(env Envelope) (eventPolicy, bool) {
@@ -68,7 +69,7 @@ func topicAllowed(ctx context.Context, topic string) bool {
 	if topic == "entity.freshness.changed" {
 		return len(access.SourceIDs(ctx)) == 0 && (access.Allows(ctx, "assets.read") || access.Allows(ctx, "tracks.read"))
 	}
-	if len(access.SourceIDs(ctx)) > 0 && !strings.HasPrefix(topic, "source.") && !strings.HasPrefix(topic, "observation.") && topic != "telemetry.received" {
+	if len(access.SourceIDs(ctx)) > 0 && !strings.HasPrefix(topic, "source.") && !strings.HasPrefix(topic, "observation.") && !strings.HasPrefix(topic, "process.") && topic != "telemetry.received" {
 		return false
 	}
 	for _, p := range permissions {

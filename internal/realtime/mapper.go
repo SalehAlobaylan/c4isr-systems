@@ -194,6 +194,36 @@ func MapEnvelope(ev events.Event) Envelope {
 		env.Data = map[string]any{"runId": e.RunID, "status": e.Status}
 	case events.ScenarioRunEnded:
 		env.Data = map[string]any{"runId": e.RunID, "status": e.Status}
+
+	case events.ProcessLifecycle:
+		data := map[string]any{
+			"processId": e.ProcessID,
+			"kind":      e.Kind,
+			"title":     e.Title,
+			"progress":  e.Progress,
+		}
+		if e.SourceID != "" {
+			data["sourceId"] = e.SourceID
+		}
+		if e.Stage != "" {
+			data["stage"] = e.Stage
+		}
+		if e.ErrorCode != "" {
+			data["errorCode"] = e.ErrorCode
+		}
+		if e.CompletedUnits != nil {
+			data["completedUnits"] = *e.CompletedUnits
+		}
+		if e.TotalUnits != nil {
+			data["totalUnits"] = *e.TotalUnits
+		}
+		if e.SkippedUnits != nil {
+			data["skippedUnits"] = *e.SkippedUnits
+		}
+		if e.FindingsSoFar != nil {
+			data["findingsSoFar"] = *e.FindingsSoFar
+		}
+		env.Data = data
 	}
 
 	return env

@@ -93,7 +93,7 @@ func (h Handler) Mount(r chi.Router) {
 			httpx.Error(w, e)
 			return
 		}
-		if j.Status != "SUCCEEDED" || j.Input.Kind != "NDVI_CHANGE" || j.Result == nil {
+		if j.Status != "SUCCEEDED" || (j.Input.Kind != "NDVI_CHANGE" && j.Input.Kind != "DNBR_SERIES" && j.Input.Kind != "NISAR_CCD" && j.Input.Kind != "SAR_PWTT") || j.Result == nil {
 			httpx.Error(w, apperr.Conflict("analysis result is not ready"))
 			return
 		}

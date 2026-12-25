@@ -32,6 +32,7 @@ interface MapContextMenuProps {
   onToggleOutageGraph?: () => void
   onOpenAoiCutout?: () => void
   onOpenDeconstruct?: () => void
+  onPinAnnotationHere?: (lng: number, lat: number) => void
   onZoomHere: (lng: number, lat: number) => void
 }
 
@@ -55,6 +56,7 @@ export function MapContextMenu({
   onToggleOutageGraph,
   onOpenAoiCutout,
   onOpenDeconstruct,
+  onPinAnnotationHere,
   onZoomHere,
 }: MapContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null)
@@ -112,6 +114,22 @@ export function MapContextMenu({
           Copy WGS84 coordinates
         </span>
       </button>
+
+      {onPinAnnotationHere && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onPinAnnotationHere(lng, lat)
+            onClose()
+          }}
+        >
+          <span className="map-context-menu-label">
+            <PlusIcon className="size-3.5" />
+            Pin tactical annotation here
+          </span>
+        </button>
+      )}
 
       <button
         type="button"

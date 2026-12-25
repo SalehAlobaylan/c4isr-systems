@@ -25,7 +25,7 @@ func TestNDVIExactDifferenceMaskAndDeterminism(t *testing.T) {
 	low := .2
 	after.NIR[0] = &low
 	after.Red[1] = nil
-	p := Parameters{.2, .5}
+	p := Parameters{DeclineThreshold: .2, MinValidFraction: .5}
 	a, e := Compare(context.Background(), before, after, p)
 	if e != nil {
 		t.Fatal(e)
@@ -66,7 +66,7 @@ func TestNDVIRejectsUnsuitableInputs(t *testing.T) {
 			case "source":
 				delete(a.SourceHashes, "B04_10m")
 			}
-			if _, e := Compare(context.Background(), b, a, Parameters{.2, .5}); e == nil {
+			if _, e := Compare(context.Background(), b, a, Parameters{DeclineThreshold: .2, MinValidFraction: .5}); e == nil {
 				t.Fatal("unsuitable input accepted")
 			}
 		})
@@ -78,7 +78,25 @@ func TestNDVICancellation(t *testing.T) {
 	b, a := tileFixture(), tileFixture()
 	a.SceneID = "after"
 	a.AcquiredAt = b.AcquiredAt.Add(time.Hour)
-	if _, e := Compare(ctx, b, a, Parameters{.2, .5}); e == nil {
+	if _, e := Compare(ctx, b, a, Parameters{DeclineThreshold: .2, MinValidFraction: .5}); e == nil {
 		t.Fatal("cancellation ignored")
+	}
+}
+
+func TestNDVICrossPlatformConstellationOptIn(t *testing.T) {
+	before := tileFixture()
+	after := tileFixture()
+	after.SceneID = "scene-after-s2a"
+	after.Platform = "sentinel-2a"
+	after.AcquiredAt = before.AcquiredAt.Add(120 * 24 * time.Hour)
+	if _, e := Compare(context.Background(), before, after, Parameters{DeclineThreshold: .2, MinValidFraction: .5}); e == nil {
+		t.Fatal("expected default v1 to reject >90d / cross-platform")
+	}
+	res, e := Compare(context.Background(), before, after, Parameters{DeclineThreshold: .2, MinValidFraction: .5, AllowCrossPlatform: true, MaxSpanDays: 180})
+	if e != nil {
+		t.Fatalf("expected constellation opt-in to succeed: %v", e)
+	}
+	if res.ValidCells != 3 {
+		t.Fatalf("expected 3 valid cells, got %d", res.ValidCells)
 	}
 }

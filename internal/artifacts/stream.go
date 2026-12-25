@@ -9,11 +9,13 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const MaxGeographicBytes int64 = 1 << 30
+const MaxRasterBytes int64 = 1 << 30
 
 // GeographicStore uses fresh reservation keys and never exposes a bucket URL.
 // Upload accepts a seekable spool so the signed digest can be verified before
@@ -24,9 +26,65 @@ type GeographicStore interface {
 	Delete(ctx context.Context, key string) error
 }
 
+// RasterStore streams large COGs and Raster PMTiles up to MaxRasterBytes (1 GiB)
+// with upload-time SHA-256 verification and HTTP 206 Partial Content byte ranges.
+type RasterStore interface {
+	PutRaster(ctx context.Context, key string, body io.ReadSeeker, size int64, digest, media string) error
+	OpenRaster(ctx context.Context, key string, size int64, part *ByteRange) (io.ReadCloser, error)
+	Delete(ctx context.Context, key string) error
+}
+
 type ByteRange struct{ Start, End int64 } // inclusive
 
+// ParseByteRange parses a single RFC 9110 byte range header ("bytes=start-end",
+// "bytes=start-", or "bytes=-suffix") against an object of total size bytes.
+func ParseByteRange(value string, size int64) (*ByteRange, error) {
+	if value == "" {
+		return nil, nil
+	}
+	bad := errors.New("only one satisfiable byte range is supported")
+	rest, ok := strings.CutPrefix(value, "bytes=")
+	if !ok || strings.Contains(rest, ",") {
+		return nil, bad
+	}
+	left, right, ok := strings.Cut(rest, "-")
+	if !ok {
+		return nil, bad
+	}
+	start, end := int64(0), size-1
+	var err error
+	if left == "" {
+		length, err := strconv.ParseInt(right, 10, 64)
+		if err != nil || length <= 0 {
+			return nil, bad
+		}
+		start = max(0, size-length)
+	} else {
+		start, err = strconv.ParseInt(left, 10, 64)
+		if err != nil || start < 0 || start >= size {
+			return nil, bad
+		}
+		if right != "" {
+			end, err = strconv.ParseInt(right, 10, 64)
+			if err != nil || end < start {
+				return nil, bad
+			}
+			end = min(size-1, end)
+		}
+	}
+	return &ByteRange{Start: start, End: end}, nil
+}
+
 var geographicKey = regexp.MustCompile(`^emad/geographic/v1/[0-9a-f]{64}/geoasset_[0-9a-f]{64}/[0-9a-f]{64}$`)
+var rasterArtifactKey = regexp.MustCompile(`^emad/v1/[0-9a-f]{32}/[0-9a-f]{32}/[A-Z_]+/shared/[0-9a-f]{64}/art_[0-9a-f]{64}/[0-9a-f]{64}$`)
+
+func (s *S3) PutRaster(ctx context.Context, key string, body io.ReadSeeker, size int64, digest, media string) error {
+	return s.putStream(ctx, rasterArtifactKey, MaxRasterBytes, key, body, size, digest, media)
+}
+
+func (s *S3) OpenRaster(ctx context.Context, key string, size int64, part *ByteRange) (io.ReadCloser, error) {
+	return s.openStream(ctx, rasterArtifactKey, MaxRasterBytes, key, size, part)
+}
 
 func (s *S3) geographicClient() *http.Client {
 	c := *s.client
@@ -35,8 +93,12 @@ func (s *S3) geographicClient() *http.Client {
 }
 
 func (s *S3) PutGeographic(ctx context.Context, key string, body io.ReadSeeker, size int64, digest, media string) error {
-	if !geographicKey.MatchString(key) || !strings.HasSuffix(key, "/"+digest) || size < 1 || size > MaxGeographicBytes {
-		return errors.New("invalid geographic object identity")
+	return s.putStream(ctx, geographicKey, MaxGeographicBytes, key, body, size, digest, media)
+}
+
+func (s *S3) putStream(ctx context.Context, pattern *regexp.Regexp, maxSize int64, key string, body io.ReadSeeker, size int64, digest, media string) error {
+	if !pattern.MatchString(key) || !strings.HasSuffix(key, "/"+digest) || size < 1 || size > maxSize {
+		return errors.New("invalid streaming object identity")
 	}
 	if _, err := body.Seek(0, io.SeekStart); err != nil {
 		return err
@@ -48,7 +110,7 @@ func (s *S3) PutGeographic(ctx context.Context, key string, body io.ReadSeeker, 
 		return err
 	}
 	// Reconcile a prior successful upload even when the response was lost.
-	if prior, err := s.openGeographic(ctx, key, size, nil); err == nil {
+	if prior, err := s.openStream(ctx, pattern, maxSize, key, size, nil); err == nil {
 		defer prior.Close()
 		return verifyStream(ctx, prior, size, digest)
 	} else if !errors.Is(err, errGeographicMissing) {
@@ -62,13 +124,13 @@ func (s *S3) PutGeographic(ctx context.Context, key string, body io.ReadSeeker, 
 	req.Header.Set("If-None-Match", "*")
 	resp, err := s.geographicClient().Do(req)
 	if err != nil {
-		return errors.New("geographic write outcome unknown")
+		return errors.New("streaming write outcome unknown")
 	}
 	resp.Body.Close()
 	if resp.StatusCode/100 != 2 && resp.StatusCode != http.StatusPreconditionFailed {
-		return fmt.Errorf("geographic write status %d", resp.StatusCode)
+		return fmt.Errorf("streaming write status %d", resp.StatusCode)
 	}
-	remote, err := s.openGeographic(ctx, key, size, nil)
+	remote, err := s.openStream(ctx, pattern, maxSize, key, size, nil)
 	if err != nil {
 		return err
 	}
@@ -103,12 +165,12 @@ func verifyStream(ctx context.Context, r io.Reader, size int64, digest string) e
 var errGeographicMissing = errors.New("geographic object missing")
 
 func (s *S3) OpenGeographic(ctx context.Context, key string, size int64, part *ByteRange) (io.ReadCloser, error) {
-	return s.openGeographic(ctx, key, size, part)
+	return s.openStream(ctx, geographicKey, MaxGeographicBytes, key, size, part)
 }
 
-func (s *S3) openGeographic(ctx context.Context, key string, size int64, part *ByteRange) (io.ReadCloser, error) {
-	if !geographicKey.MatchString(key) || size < 1 || size > MaxGeographicBytes {
-		return nil, errors.New("invalid geographic object identity")
+func (s *S3) openStream(ctx context.Context, pattern *regexp.Regexp, maxSize int64, key string, size int64, part *ByteRange) (io.ReadCloser, error) {
+	if !pattern.MatchString(key) || size < 1 || size > maxSize {
+		return nil, errors.New("invalid streaming object identity")
 	}
 	req, err := s.request(ctx, http.MethodGet, key, nil)
 	if err != nil {

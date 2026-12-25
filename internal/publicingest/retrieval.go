@@ -88,8 +88,14 @@ func NewRegistry(entries []Location) (Registry, error) {
 		if u.Port() != "" && u.Port() != "443" {
 			return nil, errors.New("connector locations require HTTPS port 443")
 		}
-		if (entry.Adapter != "emad-json-page-v1" && entry.Adapter != USGSAdapter && entry.Adapter != FIRMSAdapter && entry.Adapter != STACAdapter && entry.Adapter != EarthSearchAdapter && entry.Adapter != OpenSkyAdapter && entry.Adapter != AISAdapter && entry.Adapter != METARAdapter && entry.Adapter != EONETAdapter && !isGDACS(entry.Adapter)) || entry.MaxRequestsPerDay < 1 || entry.MaxRequestsPerDay > 10000 {
+		if (entry.Adapter != "emad-json-page-v1" && entry.Adapter != USGSAdapter && entry.Adapter != FIRMSAdapter && entry.Adapter != STACAdapter && entry.Adapter != EarthSearchAdapter && entry.Adapter != RadarOpticalAdapterV && entry.Adapter != OpenSkyAdapter && entry.Adapter != ADSBLolAdapter && entry.Adapter != AISAdapter && entry.Adapter != METARAdapter && entry.Adapter != EONETAdapter && !isGDACS(entry.Adapter)) || entry.MaxRequestsPerDay < 1 || entry.MaxRequestsPerDay > 10000 {
 			return nil, errors.New("unsupported connector adapter or quota")
+		}
+		if entry.Adapter == ADSBLolAdapter && (!strings.HasPrefix(entry.URL, "https://api.adsb.lol/v2/") || entry.AuthTokenEnv != "") {
+			return nil, errors.New("adsb.lol requires its fixed credential-free v2 endpoint")
+		}
+		if entry.Adapter == RadarOpticalAdapterV && (entry.URL != ASFCmrSTACURL && entry.URL != LPCloudSTACURL) {
+			return nil, errors.New("multimodal STAC requires NASA CMR ASF or LPCLOUD endpoint")
 		}
 		if (entry.Adapter == METARAdapter && entry.URL != METARURL) || (entry.Adapter == GDACSAdapter && entry.URL != GDACSURL) || ((entry.Adapter == METARAdapter || entry.Adapter == GDACSAdapter) && entry.AuthTokenEnv != "") {
 			return nil, errors.New("context adapters require fixed credential-free provider endpoints")
@@ -288,7 +294,10 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, location Location, in FetchRequ
 			return page, meta, err
 		}
 	}
-	if location.Adapter == STACAdapter {
+	if location.Adapter == ADSBLolAdapter {
+		requestURL = adsblolURL(in)
+	}
+	if location.Adapter == STACAdapter || location.Adapter == RadarOpticalAdapterV {
 		requestURL, err = stacURL(location, in)
 		if err != nil {
 			return page, meta, err
@@ -434,6 +443,18 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, location Location, in FetchRequ
 		meta.Discontinuous = true
 		meta.CoverageMeaning = "One current bounded snapshot; lookback filters source timestamps and does not provide historical or complete reception coverage."
 		page, err = DecodeOpenSky(raw, in)
+		meta.SelectionExcluded = page.ExcludedRecords
+		return page, meta, err
+	}
+	if location.Adapter == ADSBLolAdapter {
+		meta.Discontinuous = true
+		meta.CoverageMeaning = "Community readsb v2 snapshot; navigation-quality indicator only, not causal jamming attribution."
+		page, err = DecodeADSBLol(raw, in)
+		meta.SelectionExcluded = page.ExcludedRecords
+		return page, meta, err
+	}
+	if location.Adapter == RadarOpticalAdapterV {
+		page, err = DecodeMultiModalSTAC(raw, in)
 		meta.SelectionExcluded = page.ExcludedRecords
 		return page, meta, err
 	}

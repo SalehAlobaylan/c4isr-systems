@@ -11,11 +11,33 @@ import (
 	"github.com/SalehAlobaylan/c4isr-systems/internal/platform/ids"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"sync/atomic"
 	"time"
 )
 
 const MaxBytes = 8 << 20
 const MaxRecords = 50000
+
+var lastSnapshotReclaimUnix atomic.Int64
+
+// ReclaimExpired periodically deletes expired ephemeral analyst_read_snapshots
+// without blocking every concurrent read request on a table-wide DELETE lock.
+func ReclaimExpired(ctx context.Context, pool *pgxpool.Pool) {
+	if pool == nil {
+		return
+	}
+	now := time.Now().Unix()
+	prev := lastSnapshotReclaimUnix.Load()
+	if now-prev < 15 || !lastSnapshotReclaimUnix.CompareAndSwap(prev, now) {
+		return
+	}
+	go func() {
+		bg, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = pool.Exec(bg, `DELETE FROM analyst_read_snapshots WHERE expires_at<clock_timestamp()`)
+	}()
+}
 
 func Save(ctx context.Context, tx pgx.Tx, id, kind string, raw []byte, expiry time.Time) error {
 	if len(raw) > MaxBytes {
@@ -29,6 +51,15 @@ func Save(ctx context.Context, tx pgx.Tx, id, kind string, raw []byte, expiry ti
 	}
 	if storedBytes > MaxBytes {
 		return apperr.Conflict("read exceeds 8 MiB stored representation; select a smaller area, interval or source")
+	}
+	if slot == 0 || used+storedBytes > 64<<20 {
+		// Reclaim expired snapshots synchronously only on capacity pressure before failing.
+		if _, e = tx.Exec(ctx, `DELETE FROM analyst_read_snapshots WHERE expires_at<clock_timestamp()`); e != nil {
+			return Normalize(e)
+		}
+		if e = tx.QueryRow(ctx, `SELECT COALESCE((SELECT n FROM generate_series(1,16)n WHERE NOT EXISTS(SELECT 1 FROM analyst_read_snapshots s WHERE s.budget_slot=n) ORDER BY n LIMIT 1),0),(SELECT COALESCE(sum(octet_length(document::text)),0) FROM analyst_read_snapshots)`, ).Scan(&slot, &used); e != nil {
+			return e
+		}
 	}
 	if slot == 0 || used+storedBytes > 64<<20 {
 		// The budget is a lifecycle bound, not a tuning knob: the honest

@@ -127,9 +127,7 @@ func (s Service) Read(ctx context.Context, in Input) (Page, error) {
 		return out, e
 	}
 	fingerprint := areas.Hash(raw)
-	if _, e = s.Pool.Exec(ctx, `DELETE FROM analyst_read_snapshots WHERE expires_at<clock_timestamp()`); e != nil {
-		return out, e
-	}
+	reads.ReclaimExpired(ctx, s.Pool)
 	e = db.RepeatableRead(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, e := tx.Exec(ctx, `SET LOCAL statement_timeout='12s'`); e != nil {
 			return e

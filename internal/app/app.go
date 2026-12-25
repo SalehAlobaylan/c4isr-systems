@@ -38,6 +38,7 @@ import (
 	"github.com/SalehAlobaylan/c4isr-systems/internal/modelassets"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/nativeexercise"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/observations"
+	"github.com/SalehAlobaylan/c4isr-systems/internal/operational"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/operators"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/picture"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/platform/access"
@@ -81,6 +82,8 @@ type App struct {
 	staleMonitorDone   <-chan struct{}
 	googlePurgerCancel context.CancelFunc
 	googlePurgerDone   <-chan struct{}
+	gnssReconcileCancel context.CancelFunc
+	gnssReconcileDone   <-chan struct{}
 }
 
 type ingestionOptions struct {
@@ -205,6 +208,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, options ..
 	}
 	artifactSvc := artifacts.NewService(pool, artifactStore)
 	imagerySvc := imagery.NewService(pool, artifactSvc)
+	imagerySvc.SetBus(bus)
 	reviewSvc := assessments.NewReviews(pool, imagerySvc)
 	ingestionRepo.SetProjector(publiccontext.Projector{Next: externaltracks.Projector{Next: imagery.Projector{Next: publicevents.Projector{}}}})
 	ingestionSvc := publicingest.NewService(ingestionRepo, ingestion.locations, ingestion.fetcher, sourceSvc, identityStore)
@@ -228,6 +232,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, options ..
 	// Alerts name their subject in operator language rather than by internal
 	// identifier, so the alert centre reads as prose an operator can act on.
 	alertSvc := alerts.NewServiceWithClassifier(alerts.NewPostgresRepository(pool), bus, classificationSvc)
+	operationalSvc := operational.NewService(pool, bus, geofenceSvc, alertSvc, logger)
 	incidentSvc := incidents.NewService(incidents.NewPostgresRepository(pool), bus)
 	missionSvc := missions.NewService(missions.NewPostgresRepository(pool), assetSvc, bus)
 	commandSvc := commands.NewService(commands.NewPostgresRepository(pool), assetSvc, bus)
@@ -306,6 +311,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, options ..
 		studio:          studio,
 		runtime:         &simruntime.Broker{Pool: pool, Scenes: studio, Exercise: native, Recorder: recorder, AdmittedBuilds: cfg.RuntimeBuilds},
 		simGateway:      simGatewaySvc,
+		operational:     operational.NewHandler(operationalSvc),
 		googleContext:   googlecontext.NewHandler(googleContextSvc),
 		contextRecords:  publiccontext.Service{Pool: pool},
 		externalTracks:  externaltracks.Service{Pool: pool},
@@ -348,19 +354,22 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, options ..
 	if googlecontext.SchemaInstalled(ctx, pool) {
 		googlePurgerCancel, googlePurgerDone = googlecontext.StartPurger(pool, logger, 15*time.Minute)
 	}
+	gnssReconcileCancel, gnssReconcileDone := startGNSSEWScheduler(operationalSvc, logger, identityStore)
 
 	poolClosed = true
 	return &App{
-		config:             cfg,
-		logger:             logger,
-		pool:               pool,
-		handler:            router,
-		scenarios:          scenarioSvc,
-		simGateway:         simGatewaySvc,
-		staleMonitorCancel: staleMonitorCancel,
-		staleMonitorDone:   staleMonitorDone,
-		googlePurgerCancel: googlePurgerCancel,
-		googlePurgerDone:   googlePurgerDone,
+		config:              cfg,
+		logger:              logger,
+		pool:                pool,
+		handler:             router,
+		scenarios:           scenarioSvc,
+		simGateway:          simGatewaySvc,
+		staleMonitorCancel:  staleMonitorCancel,
+		staleMonitorDone:    staleMonitorDone,
+		googlePurgerCancel:  googlePurgerCancel,
+		googlePurgerDone:    googlePurgerDone,
+		gnssReconcileCancel: gnssReconcileCancel,
+		gnssReconcileDone:   gnssReconcileDone,
 	}, nil
 }
 
@@ -397,6 +406,16 @@ func (a *App) Close() {
 			}
 		}
 		a.googlePurgerCancel = nil
+	}
+	if a.gnssReconcileCancel != nil {
+		a.gnssReconcileCancel()
+		if a.gnssReconcileDone != nil {
+			select {
+			case <-a.gnssReconcileDone:
+			case <-time.After(5 * time.Second):
+			}
+		}
+		a.gnssReconcileCancel = nil
 	}
 	if a.scenarios != nil {
 		// Drain scenario engines before closing the pool. The scenario service
@@ -457,11 +476,42 @@ func startFreshnessMonitor(monitor *telemetry.FreshnessMonitor, policy freshness
 	return cancel, done
 }
 
+func startGNSSEWScheduler(svc *operational.Service, logger *slog.Logger, store *access.Store) (context.CancelFunc, <-chan struct{}) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(15 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				resources, err := store.ObservationResources(access.Bootstrap(ctx))
+				if err != nil {
+					if logger != nil {
+						logger.Debug("gnss ew scheduler: list resources", "error", err)
+					}
+					continue
+				}
+				for _, r := range resources {
+					if r.Partition == access.PublicEvidence {
+						svc.ReconcileGNSSEWIfActive(access.Internal(ctx, r, "gnss-ew"))
+					}
+				}
+			}
+		}
+	}()
+	return cancel, done
+}
+
 type moduleHandlers struct {
 	blobStore       artifacts.Store
 	studio          *simscene.Service
 	runtime         *simruntime.Broker
 	simGateway      *simgateway.Service
+	operational     *operational.Handler
 	googleContext   *googlecontext.Handler
 	recordings      *recordings.Service
 	modelAssets     *modelassets.Service
@@ -590,6 +640,9 @@ func buildRouter(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool, met
 		}
 		if h.simGateway != nil {
 			h.simGateway.Mount(r)
+		}
+		if h.operational != nil {
+			h.operational.Mount(r)
 		}
 		if h.googleContext != nil {
 			h.googleContext.Mount(r)

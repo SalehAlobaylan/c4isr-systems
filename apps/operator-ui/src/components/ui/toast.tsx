@@ -44,8 +44,8 @@ export function ToastViewport() {
 
   return (
     <div
-      className="pointer-events-none fixed right-4 z-[90] flex w-[min(92vw,360px)] flex-col gap-2"
-      style={{ bottom: '68px' }}
+      className="pointer-events-none fixed z-[90] flex w-[min(92vw,360px)] flex-col gap-2"
+      style={{ top: '132px', right: '64px' }}
     >
       {toasts.map((toast) => (
         <div

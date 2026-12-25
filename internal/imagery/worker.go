@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/analystscope"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/artifacts"
+	"github.com/SalehAlobaylan/c4isr-systems/internal/events"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/imageryanalysis"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/platform/access"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/platform/apperr"
 	platformdb "github.com/SalehAlobaylan/c4isr-systems/internal/platform/db"
+	"github.com/SalehAlobaylan/c4isr-systems/internal/platform/geo"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/publicingest"
 	"github.com/jackc/pgx/v5"
 	"time"
@@ -46,18 +48,31 @@ func (s *Service) WorkOne(auth context.Context, build string) (bool, error) {
 	if e != nil {
 		return false, e
 	}
-	work, cancel := context.WithTimeout(ctx, 120*time.Second)
+	s.emitProcess(ctx, events.ProcessLifecycle{
+		EventTopic: events.TopicProcessProgress,
+		ProcessID:  j.ID,
+		SourceID:   j.SourceID,
+		Kind:       "imagery_analysis",
+		Title:      j.Input.Kind + " · " + j.ID,
+		Progress:   25,
+		Stage:      "Processing retained raster stack",
+	})
+	// Allow tiled / multi-date jobs up to 10 minutes while renewing the lease every 30s
+	// and checking cooperative cancellation / principal revocation every 500ms.
+	work, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		ticker := time.NewTicker(500 * time.Millisecond)
 		defer ticker.Stop()
+		ticks := 0
 		for {
 			select {
 			case <-work.Done():
 				return
 			case <-ticker.C:
+				ticks++
 				fresh, err := access.RefreshWithContext(auth, work)
 				if err != nil || workerAccess(fresh) != nil {
 					cancel()
@@ -67,6 +82,9 @@ func (s *Service) WorkOne(auth context.Context, build string) (bool, error) {
 				if err != nil || row.Status != "RUNNING" || row.Lease != j.Lease {
 					cancel()
 					return
+				}
+				if ticks%60 == 0 {
+					_, _ = platformdb.Scoped(s.Pool).Exec(fresh, `UPDATE imagery_jobs SET lease_until=clock_timestamp()+interval '90 seconds' WHERE id=$1 AND lease_id=$2 AND status='RUNNING'`, j.ID, j.Lease)
 				}
 			}
 		}
@@ -138,6 +156,47 @@ func (s *Service) WorkOne(auth context.Context, build string) (bool, error) {
 		_, e = tx.Exec(finalCtx, `UPDATE imagery_jobs SET status=$2,error_code=$3,result=$4,finished_at=now(),lease_id=NULL,lease_until=NULL WHERE id=$1`, j.ID, status, code, resultRaw)
 		return e
 	})
+	if e == nil {
+		topic := events.TopicProcessCompleted
+		pct := 100.0
+		if status == "FAILED" {
+			topic = events.TopicProcessFailed
+			pct = 0
+		} else if status == "CANCELED" {
+			topic = events.TopicProcessCanceled
+			pct = 0
+		}
+		findings := result.DeclineCells
+		s.emitProcess(finalCtx, events.ProcessLifecycle{
+			EventTopic:    topic,
+			ProcessID:     j.ID,
+			SourceID:      j.SourceID,
+			Kind:          "imagery_analysis",
+			Title:         j.Input.Kind + " · " + j.ID,
+			Progress:      pct,
+			Stage:         status,
+			FindingsSoFar: &findings,
+			ErrorCode:     code,
+		})
+		if status == "SUCCEEDED" && s.Bus != nil && len(result.FindingGeometry) > 0 && string(result.FindingGeometry) != "null" {
+			areaKind := "hazard"
+			if j.Input.Kind == "DNBR_SERIES" {
+				areaKind = "environmental"
+			}
+			now := time.Now().UTC()
+			s.Bus.Publish(finalCtx, events.ObservationReceived{
+				At:            now,
+				ObservationID: "imagery:" + j.ID,
+				SourceID:      j.SourceID,
+				Type:          areaKind,
+				ObservedAt:    now,
+				ReceivedAt:    now,
+				AreaKind:      areaKind,
+				AreaGeoJSON:   string(result.FindingGeometry),
+				AreaCenter:    geo.Point{},
+			})
+		}
+	}
 	return true, e
 }
 func safeProcessingError(e error) string {
@@ -155,7 +214,7 @@ func safeProcessingError(e error) string {
 }
 func (s *Service) process(ctx context.Context, j Job) (JobResult, error) {
 	out := JobResult{Limitations: []string{}}
-	if j.Input.Schema != "emad.imagery-job.v1" || j.Input.Algorithm != imageryanalysis.Version {
+	if j.Input.Schema != "emad.imagery-job.v1" || (j.Input.Algorithm != imageryanalysis.Version && j.Input.Algorithm != "emad.arid-optical-series.v1" && j.Input.Algorithm != "emad.nisar-ccd.v1" && j.Input.Algorithm != "emad.sar-pwtt.v1") {
 		return out, errors.New("unsupported frozen algorithm")
 	}
 	tiles := []imageryanalysis.Tile{}
@@ -211,10 +270,10 @@ func (s *Service) process(ctx context.Context, j Job) (JobResult, error) {
 		out.Limitations = []string{imageryanalysis.TileSummary(tiles[0]), "Source hashes/provenance are preparer-supplied; this validates the retained subset, not a fresh upstream download."}
 		return out, nil
 	}
-	if len(tiles) != 2 {
+	if len(tiles) < 2 {
 		return out, errors.New("invalid comparison")
 	}
-	compared, e := imageryanalysis.Compare(ctx, tiles[0], tiles[1], j.Input.Parameters)
+	compared, e := imageryanalysis.Compare(ctx, tiles[0], tiles[len(tiles)-1], j.Input.Parameters)
 	if e != nil {
 		return out, e
 	}

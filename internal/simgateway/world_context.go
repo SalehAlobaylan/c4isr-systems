@@ -21,7 +21,8 @@ import (
 )
 
 const (
-	SchemaWorldContext = "emad.world-context.v1"
+	SchemaWorldContext   = "emad.world-context.v1"
+	SchemaWorldContextV2 = "emad.world-context.v2"
 
 	WorldModeSynthetic  = "synthetic_baseline"
 	WorldModeFrozen     = "frozen_snapshot"
@@ -31,6 +32,12 @@ const (
 	OriginObserved  = "observed_public_evidence"
 	OriginDerived   = "derived_from_observed"
 	OriginSynthetic = "synthetic_authored"
+
+	// Wave 4 emad.world-context.v2 EO / EW / Maritime hazard & contact kinds
+	HazardGNSSDegradationCone  = "gnss_degradation_cone"
+	HazardNISARRoadDisturbance = "nisar_road_disturbance"
+	HazardOilSlickDrift        = "oil_slick_drift"
+	TrackKindSARDarkVessel     = "sar_dark_vessel"
 )
 
 type WorldContextRequest struct {
@@ -131,7 +138,7 @@ type WorldWeatherState struct {
 
 type WorldHazardZone struct {
 	ID                  string      `json:"id"`
-	Kind                string      `json:"kind"` // thermal_smoke_plume | flood_closure | seismic_disruption | disaster_alert
+	Kind                string      `json:"kind"` // thermal_smoke_plume | flood_closure | seismic_disruption | disaster_alert | gnss_degradation_cone | nisar_road_disturbance | oil_slick_drift
 	Title               string      `json:"title"`
 	Lon                 float64     `json:"lon"`
 	Lat                 float64     `json:"lat"`
@@ -143,6 +150,8 @@ type WorldHazardZone struct {
 	RoadSpeedScale      float64     `json:"roadSpeedScale"`
 	Severity            string      `json:"severity"`
 	EvidenceID          string      `json:"evidenceId,omitempty"`
+	GNSSDegradationM    *float64    `json:"gnssDegradationM,omitempty"`
+	TimeToImpactHours   *float64    `json:"timeToImpactHours,omitempty"`
 	SourceID            string      `json:"sourceId,omitempty"`
 	ObservedAt          string      `json:"observedAt,omitempty"`
 	KnownAt             string      `json:"knownAt,omitempty"`
@@ -503,6 +512,12 @@ func (a *WorldContextAssembler) Assemble(ctx context.Context, req WorldContextRe
 	if enableHazards {
 		hazards, om := a.assembleHazards(pubCtx, req, mode, lens, bounds)
 		bundle.Hazards = hazards
+		for _, hz := range hazards {
+			if hz.Kind == HazardGNSSDegradationCone || hz.Kind == HazardNISARRoadDisturbance || hz.Kind == HazardOilSlickDrift {
+				bundle.Schema = SchemaWorldContextV2
+				break
+			}
+		}
 		if om != nil {
 			bundle.Omissions = append(bundle.Omissions, *om)
 		}
@@ -1169,6 +1184,43 @@ func (a *WorldContextAssembler) assembleHazards(
 					Attribution:         adm.Rights.Attribution,
 				})
 			}
+		}
+	}
+
+	// 3. Operational EO/EW Hazards (GNSS degradation cells + latest road/oil-slick runs -> emad.world-context.v2)
+	if err := access.Require(pubCtx, "sources.read"); err == nil {
+		if rows, err := platformdb.Scoped(a.pool).Query(pubCtx, `
+			SELECT DISTINCT ON (cell_key)
+			       id, cell_key, classification, ST_Y(ST_Centroid(geometry)), ST_X(ST_Centroid(geometry)), window_to
+			FROM gnss_degradation_cells
+			WHERE classification = 'confirmed_multi_domain'
+			  AND ST_Intersects(geometry, ST_MakeEnvelope($1,$2,$3,$4,4326))
+			ORDER BY cell_key, window_to DESC
+			LIMIT 8`, padded.West, padded.South, padded.East, padded.North); err == nil {
+			for rows.Next() {
+				var id, key, cls string
+				var lat, lon float64
+				var winTo time.Time
+				if rows.Scan(&id, &key, &cls, &lat, &lon, &winTo) == nil {
+					degM := 250.0
+					hazards = append(hazards, WorldHazardZone{
+						ID:               "gnss-" + id,
+						Kind:             HazardGNSSDegradationCone,
+						Title:            "Cross-Domain GNSS Degradation (" + key + ")",
+						Lon:              lon,
+						Lat:              lat,
+						RadiusM:          25000.0,
+						RoadPassable:     true,
+						RoadSpeedScale:   1.0,
+						Severity:         "high",
+						GNSSDegradationM: &degM,
+						ObservedAt:       winTo.UTC().Format(time.RFC3339),
+						EpistemicOrigin:  OriginDerived,
+						Attribution:      "EMAD Air/Sea/SAR GNSS Integrity Fusion (navigation-quality indicator only)",
+					})
+				}
+			}
+			rows.Close()
 		}
 	}
 

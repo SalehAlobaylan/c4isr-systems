@@ -170,6 +170,41 @@ type QueryResult struct {
 	View      ViewMeaning       `json:"view"`
 }
 
+// latestHistoryQuery is the O(head) fast-path for view='latest' && revisions!='all'
+// without an explicit selectedID anchor. It reads public_event_current directly instead
+// of window-ranking all historical public_event_revisions rows while preserving the exact
+// same $1..$21 parameters and filtered output shape.
+const latestHistoryQuery = `WITH selected AS (
+ SELECT r.*,c.published_at AS known_at,
+ COALESCE((e.document->>'providerUpdatedAt')::timestamptz,NULLIF(NULLIF(r.document#>>'{reported,observedAt}',''),'0001-01-01T00:00:00Z')::timestamptz,r.revision_at) AS effective_at,
+ CASE WHEN e.document->>'providerUpdatedAt' IS NOT NULL THEN 'provider_revision' WHEN NULLIF(r.document#>>'{reported,observedAt}','0001-01-01T00:00:00Z') IS NOT NULL THEN 'reported_observation_no_revision_time' ELSE 'receipt_fallback' END AS effective_basis,
+ CASE WHEN r.document#>>'{reported,quality,providerConfidence}' IN ('low','nominal','high') THEN r.document#>>'{reported,quality,providerConfidence}' WHEN r.document#>>'{reported,quality,reviewStatus}' IN ('reviewed','automatic') THEN r.document#>>'{reported,quality,reviewStatus}' ELSE 'unknown' END AS quality_class
+ FROM public_event_current pc
+ JOIN public_event_revisions r ON r.evidence_id=pc.evidence_id AND r.scope_id=pc.scope_id
+ JOIN public_evidence_catalog c ON c.evidence_id=r.evidence_id AND c.scope_id=r.scope_id
+ JOIN public_evidence e ON e.id=r.evidence_id AND e.scope_id=r.scope_id
+ WHERE ($1::text='' OR r.source_id=$1)
+   AND $2::text='latest' AND ($3::timestamptz IS NULL OR true) AND $4::text<>'all'
+   AND ($16::text='' AND NOT $17::boolean)
+),filtered AS(
+ SELECT COALESCE(o.position::geometry,ST_PointOnSurface(o.area::geometry)) AS display_position,s.evidence_id,s.known_at,s.revision_at,s.document||jsonb_build_object('displayPosition',ST_AsGeoJSON(COALESCE(o.position::geometry,ST_PointOnSurface(o.area::geometry)))::jsonb,'knownAt',s.known_at,'effectiveAt',s.effective_at,'effectiveBasis',s.effective_basis,'qualityClass',s.quality_class,'currentValidity',jsonb_build_object('evidenceId',s.evidence_id,'currentEvidenceId',s.evidence_id,'state',CASE WHEN COALESCE((s.document#>>'{reported,withdrawn}')::boolean,false)THEN 'withdrawn_by_provider' ELSE 'current_provider_report' END,'evaluatedAt',clock_timestamp(),'meaning','Current retained provider status, separate from historical interpretation; not independent verification.')) AS document
+ FROM selected s LEFT JOIN observations o ON o.id=s.observation_id AND o.scope_id=s.scope_id
+ WHERE ($5::text='' OR s.document#>>'{reported,type}'=$5) AND ($6::text='' OR s.quality_class=$6)
+ AND ($7::timestamptz IS NULL OR o.observed_at>=$7) AND ($8::timestamptz IS NULL OR CASE WHEN $21::boolean THEN o.observed_at<$8 ELSE o.observed_at<=$8 END)
+ AND (NOT $9::boolean OR ST_Intersects(o.position::geometry,ST_MakeEnvelope($10,$11,$12,$13,4326)) OR ST_Intersects(o.area::geometry,ST_MakeEnvelope($10,$11,$12,$13,4326)))
+ AND (NOT $20::bool OR NOT COALESCE((s.document#>>'{reported,withdrawn}')::bool,false))
+ AND ($19::text='' OR ST_Intersects(o.position::geometry,ST_SetSRID(ST_GeomFromGeoJSON(NULLIF($19,'')),4326)) OR ST_Intersects(o.area::geometry,ST_SetSRID(ST_GeomFromGeoJSON(NULLIF($19,'')),4326)))
+ AND ($18::text='' OR EXISTS(SELECT 1 FROM geographic_regions g WHERE g.id=$18 AND (ST_Covers(g.geometry,o.position::geometry) OR ST_Intersects(g.geometry,o.area::geometry))))
+)
+SELECT (SELECT count(*) FROM filtered),COALESCE((SELECT jsonb_agg(p.document ORDER BY p.revision_at DESC,p.evidence_id DESC) FROM(SELECT * FROM filtered ORDER BY revision_at DESC,evidence_id DESC LIMIT $14 OFFSET $15)p),'[]'::jsonb)`
+
+func selectHistoryQuery(f Filters, selectedID string, history bool) string {
+	if f.View == "latest" && f.Revisions != "all" && selectedID == "" && !history {
+		return latestHistoryQuery
+	}
+	return historyQuery
+}
+
 // Revision selection precedes spatial, phenomenon, observed-time and quality
 // filters. A correction outside the filter must not resurrect its old version.
 const historyQuery = `WITH eligible AS (
@@ -232,7 +267,8 @@ func Query(ctx context.Context, pool *pgxpool.Pool, f Filters, selectedID string
 		bounds = *f.Bounds
 	}
 	var raw []byte
-	err = platformdb.Scoped(pool).QueryRow(ctx, historyQuery, f.SourceID, f.View, f.AsOf, f.Revisions, f.Phenomenon, f.Quality, f.ObservedFrom, f.ObservedTo, f.Bounds != nil, bounds.West, bounds.South, bounds.East, bounds.North, f.Limit, f.Offset, selectedID, history, f.RegionID, f.Geometry, f.HideWithdrawn, f.EndExclusive).Scan(&result.Total, &raw)
+	q := selectHistoryQuery(f, selectedID, history)
+	err = platformdb.Scoped(pool).QueryRow(ctx, q, f.SourceID, f.View, f.AsOf, f.Revisions, f.Phenomenon, f.Quality, f.ObservedFrom, f.ObservedTo, f.Bounds != nil, bounds.West, bounds.South, bounds.East, bounds.North, f.Limit, f.Offset, selectedID, history, f.RegionID, f.Geometry, f.HideWithdrawn, f.EndExclusive).Scan(&result.Total, &raw)
 	if err != nil {
 		return result, err
 	}

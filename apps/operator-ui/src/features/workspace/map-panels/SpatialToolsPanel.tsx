@@ -1,10 +1,25 @@
-import type { Feature } from 'geojson'
+import { useState } from 'react'
+import type { Feature, FeatureCollection, Geometry } from 'geojson'
+import {
+  annotationStore,
+  exportAnnotationsGeoJSON,
+  useTacticalAnnotations,
+  type AnnotationKind,
+} from '@/stores/annotations'
+
+function annotationCenter(geom: Geometry): [number, number] | null {
+  if (geom.type === 'Point') return [geom.coordinates[0], geom.coordinates[1]]
+  if (geom.type === 'LineString' && geom.coordinates.length > 0) return [geom.coordinates[0][0], geom.coordinates[0][1]]
+  if (geom.type === 'Polygon' && geom.coordinates[0]?.length > 0) return [geom.coordinates[0][0][0], geom.coordinates[0][0][1]]
+  return null
+}
 
 interface SpatialToolsPanelProps {
   mode: 'inspect' | 'measure' | 'area'
   drawCount: number
   measurement: string
   hasSketchArea: boolean
+  sketch?: FeatureCollection
   coordinates: string
   radius: string
   subdivisions: Feature[]
@@ -17,6 +32,7 @@ interface SpatialToolsPanelProps {
   onCreateBuffer: () => void
   onUseViewportArea: () => void
   onChooseSubdivision: (feature: Feature) => void
+  onFocusPoint?: (lng: number, lat: number) => void
   onOpenDeconstruct?: () => void
   onOpenAoiCutout?: () => void
   windActive?: boolean
@@ -32,6 +48,7 @@ export function SpatialToolsPanel({
   drawCount,
   measurement,
   hasSketchArea,
+  sketch,
   coordinates,
   radius,
   subdivisions,
@@ -44,6 +61,7 @@ export function SpatialToolsPanel({
   onCreateBuffer,
   onUseViewportArea,
   onChooseSubdivision,
+  onFocusPoint,
   onOpenDeconstruct,
   onOpenAoiCutout,
   windActive,
@@ -53,6 +71,71 @@ export function SpatialToolsPanel({
   outageGraphActive,
   onToggleOutageGraph,
 }: SpatialToolsPanelProps) {
+  const annotations = useTacticalAnnotations()
+  const [noteLabel, setNoteLabel] = useState('')
+  const [noteKind, setNoteKind] = useState<AnnotationKind>('note')
+  const [noteSidc, setNoteSidc] = useState('')
+  const [annStatus, setAnnStatus] = useState('')
+
+  const handlePinAnnotation = () => {
+    const parts = coordinates.split(',').map((s) => Number(s.trim()))
+    if (parts.length !== 2 || !Number.isFinite(parts[0]) || !Number.isFinite(parts[1])) {
+      setAnnStatus('Enter valid longitude, latitude above before pinning a tactical annotation.')
+      return
+    }
+    const [lng, lat] = parts
+    const label = noteLabel.trim() || `${noteKind.toUpperCase()} @ ${lat.toFixed(4)}, ${lng.toFixed(4)}`
+    annotationStore.add({
+      kind: noteKind,
+      label,
+      sidc: noteKind === 'milsymbol' && noteSidc.trim() ? noteSidc.trim() : undefined,
+      colorToken: noteKind === 'milsymbol' ? 'critical' : 'accent',
+      geometry: { type: 'Point', coordinates: [lng, lat] },
+      measurement: measurement || undefined,
+    })
+    setNoteLabel('')
+    setAnnStatus(`Pinned ${noteKind} annotation (human_annotation provenance).`)
+  }
+
+  const handleSaveSketchAsAnnotation = () => {
+    const feat = sketch?.features?.find((f) => f.geometry.type === 'LineString' || f.geometry.type === 'Polygon')
+    if (!feat) {
+      setAnnStatus('Draw a measurement line or study polygon on the map first.')
+      return
+    }
+    const kind: AnnotationKind = feat.geometry.type === 'Polygon' ? 'outline' : 'ruler'
+    annotationStore.add({
+      kind,
+      label: noteLabel.trim() || (measurement ? `Sketch (${measurement})` : `Drawn ${kind}`),
+      colorToken: 'accent',
+      geometry: feat.geometry,
+      measurement: measurement || undefined,
+    })
+    setNoteLabel('')
+    setAnnStatus(`Saved drawn ${kind} as tactical annotation (human_annotation provenance).`)
+  }
+
+  const handleExportGeoJSON = () => {
+    const fc = exportAnnotationsGeoJSON(annotations)
+    const blob = new Blob([JSON.stringify(fc, null, 2)], { type: 'application/geo+json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `emad-annotations-${new Date().toISOString().slice(0, 10)}.geojson`
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+
+  const handleImportGeoJSON = async (file: File | undefined) => {
+    if (!file) return
+    try {
+      const count = annotationStore.importGeoJSON(await file.text())
+      setAnnStatus(`Imported ${count} tactical annotation${count === 1 ? '' : 's'} as human_annotation.`)
+    } catch (e) {
+      setAnnStatus(e instanceof Error ? e.message : 'GeoJSON import failed.')
+    }
+  }
+
   return (
     <div className="map-drawer-pane">
       {(onOpenDeconstruct || onOpenAoiCutout || onToggleIsoExposure || onToggleOutageGraph) && (
@@ -121,14 +204,14 @@ export function SpatialToolsPanel({
             aria-pressed={mode === 'measure'}
             onClick={() => onSetMode('measure')}
           >
-            Measure distance
+            Measure
           </button>
           <button
             type="button"
             aria-pressed={mode === 'area'}
             onClick={() => onSetMode('area')}
           >
-            Draw study polygon
+            Study area
           </button>
         </div>
         <p className="ux-muted">
@@ -149,6 +232,11 @@ export function SpatialToolsPanel({
           >
             Finish drawing
           </button>
+          {drawCount >= 2 && (
+            <button type="button" className="ux-button" onClick={handleSaveSketchAsAnnotation}>
+              Save sketch as annotation
+            </button>
+          )}
           {hasSketchArea && (
             <button type="button" className="ux-button" onClick={onReturnNamedArea}>
               Return to named area
@@ -212,6 +300,124 @@ export function SpatialToolsPanel({
           Uses the coordinates above, or the camera centre. This context buffer does not define maritime
           jurisdiction.
         </p>
+      </div>
+
+      {/* Tactical Annotations & PROV-O GeoJSON Export / Import */}
+      <div className="map-card">
+        <div className="map-panel-section-head">
+          <h3>Tactical annotations ({annotations.length})</h3>
+        </div>
+        <p className="ux-muted">
+          Pinned notes, arrows, outlines, rulers and optional MIL-STD-2525D SIDC tags carry explicit{' '}
+          <code>human_annotation</code> provenance and remain separate from sensor evidence.
+        </p>
+        <div className="space-y-2">
+          <label className="block">
+            <span>Kind</span>
+            <select
+              className="atlas-field"
+              value={noteKind}
+              onChange={(e) => setNoteKind(e.target.value as AnnotationKind)}
+            >
+              <option value="note">Note</option>
+              <option value="arrow">Arrow</option>
+              <option value="line">Line</option>
+              <option value="outline">Outline</option>
+              <option value="ruler">Ruler</option>
+              <option value="milsymbol">MIL-STD-2525D</option>
+            </select>
+          </label>
+          <label className="block">
+            <span>Label</span>
+            <input
+              className="atlas-field"
+              value={noteLabel}
+              maxLength={120}
+              placeholder="e.g. Anchorage: 60+ ships"
+              onChange={(e) => setNoteLabel(e.target.value)}
+            />
+          </label>
+        </div>
+        {noteKind === 'milsymbol' && (
+          <label className="block">
+            <span>SIDC code (MIL-STD-2525D/E)</span>
+            <input
+              className="atlas-field font-mono"
+              value={noteSidc}
+              maxLength={30}
+              placeholder="e.g. 10033000001202000000"
+              onChange={(e) => setNoteSidc(e.target.value)}
+            />
+          </label>
+        )}
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className="ux-button" onClick={handlePinAnnotation}>
+            Pin at coordinates
+          </button>
+          <button
+            type="button"
+            className="ux-button"
+            disabled={annotations.length === 0}
+            onClick={handleExportGeoJSON}
+          >
+            Export GeoJSON
+          </button>
+          <label className="ux-button cursor-pointer">
+            Import GeoJSON
+            <input
+              type="file"
+              className="sr-only"
+              accept=".geojson,.json,application/geo+json,application/json"
+              onChange={(e) => void handleImportGeoJSON(e.target.files?.[0])}
+            />
+          </label>
+          {annotations.length > 0 && (
+            <button type="button" className="ux-button" onClick={() => annotationStore.clearAll()}>
+              Clear all
+            </button>
+          )}
+        </div>
+        {annStatus && (
+          <p role="status" className="ux-muted text-xs">
+            {annStatus}
+          </p>
+        )}
+        {annotations.length > 0 && (
+          <ul className="space-y-1.5 border-t border-edge pt-2 text-xs">
+            {annotations.map((ann) => {
+              const pt = annotationCenter(ann.geometry)
+              return (
+                <li key={ann.id} className="rounded border border-edge bg-canvas p-1.5 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-medium text-ink truncate">{ann.label}</div>
+                    <div className="ux-muted font-mono text-[10px]">
+                      {ann.kind} · {ann.provenance}
+                      {ann.measurement ? ` · ${ann.measurement}` : ''}
+                    </div>
+                  </div>
+                  <div className="flex gap-1 shrink-0">
+                    {pt && onFocusPoint && (
+                      <button
+                        type="button"
+                        className="ux-button text-xs"
+                        onClick={() => onFocusPoint(pt[0], pt[1])}
+                      >
+                        Focus
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="ux-button text-xs"
+                      onClick={() => annotationStore.remove(ann.id)}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        )}
       </div>
 
       {/* Admitted Subdivisions */}

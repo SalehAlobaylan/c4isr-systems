@@ -1,8 +1,8 @@
 # EMAD | Visual Identity & Operator Interface Design System
 
-**Version:** 2.1
+**Version:** 2.2
 
-**Date:** 2026-10-24
+**Date:** 2026-12-24
 **Status:** Approved design direction and implementation specification  
 **Identity:** **Alloy Pearl, Balanced**  
 **Product:** EMAD / عِماد  
@@ -20,6 +20,10 @@
 The user authorized implementation of the [workspace UX specification](docs/design/EMAD_UX_UI_SPECIFICATION.md). The [implementation and acceptance record](docs/design/EMAD_UX_IMPLEMENTATION.md) supersedes conflicting older layout descriptions below: the two product areas, compact header/task navigation, rich Systems grid, clean map with a bounded preview dock, and focused intelligence/Studio/replay workspaces are the adopted interface.
 
 The neutral foundation values now come from `apps/operator-ui/src/styles/tokens.css`; shared workspace geometry comes from `styles/workspace.css`. Older mint-surface descriptions and historical contrast arithmetic below are retained as design history. Use the current token definitions and measured browser assertions for implementation. Semantic status meanings, provenance, uncertainty, accessibility and data isolation remain requirements.
+
+### Analytical & operational map drawer adoption · 24 December 2026
+
+The modular drawer architecture established across the Simulation panels (`SimPanelShared.tsx`) and the Operational Solutions workbench (`OperationalSolutionsPanel.tsx`, `operational/*`, and `.ops-*` rules in `styles/map-panels.css`) is now EMAD's canonical pattern for dense map-side analytical drawers. See **Section 17** for the mandatory anatomy, progressive disclosure, semantic hierarchy, and `315px` / `460px` visual verification standards.
 
 ## 1. Intent and design principles
 
@@ -689,5 +693,63 @@ The revised Alloy Pearl identity is ready for approval when all of the following
 - Hide stale/replay/confidence information for aesthetic simplicity.
 - Replace working functionality, data model or security behavior with mock visuals.
 - Treat this identity specification as a request to implement new ISR, AI, sensors or hardware functionality.
+
+---
+
+## 17. Analytical and operational map drawer system
+
+Dense map-side workbenches (Operational Solutions, Simulation, Coverage, Salvo, Benchmarks, and future analytical drawers) operate inside a constrained left drawer (`315px` narrow to `460px` analytical default). They must preserve full scientific and epistemic rigor without turning into vertical form dumps or exposing backend plumbing.
+
+Reference implementations: `apps/operator-ui/src/features/workspace/map-panels/OperationalSolutionsPanel.tsx`, `apps/operator-ui/src/features/workspace/map-panels/operational/*`, `apps/operator-ui/src/features/workspace/map-panels/SimPanelShared.tsx`, and the `.sim-*` / `.ops-*` rules in `apps/operator-ui/src/styles/map-panels.css`.
+
+### 17.1 Four-zone drawer anatomy
+
+Every multi-mode map workbench follows a strict four-zone vertical structure:
+
+1. **Compact Status & Triage Bar (`36–38px`, `.ops-status-bar`)**: A single quiet Mist band replacing verbose intro cards.
+   - Left: readiness indicator dot + compact scope/zone count in monospace.
+   - Right: semantic triage pills (for example an `Alerts` pill tinted with `--emad-status-critical` when active alerts > 0, and `Tip-Cue`) plus a compact `⋯` overflow menu holding one-time setup, bulk restore, and cross-workspace utilities (`Seed protection geofences`, `Restore all overlays`, `Open 3D WorldContext`).
+2. **Non-Truncating Mode / Solution Switcher (`.ops-solution-strip`)**:
+   - Flex-wrapping pill strip (`flex: 1 1 auto; white-space: nowrap`) so all 5 labels sit on one row at `460px` and wrap cleanly at `315px` with **zero ellipsis truncation** (`Mari...`, `GNS...` are forbidden).
+   - Each tab whose map overlay is currently visible displays a 6px `--emad-signal-teal` indicator dot (`.ops-overlay-dot`) so operators always know which layers are drawn on the map.
+3. **Focused Content Card (`.ops-content-card`)**: Ceramic surface holding the active domain's provenance row, primary selector, semantic KPIs, and ranked/grouped entity cards.
+4. **Sticky Bottom Action Footer (`.sim-sticky-footer` / `.ops-sticky-footer`)**:
+   - Pins the primary execution CTA (`Run ...`), map overlay visibility toggle (`On Map` / `Show`), and data export (`GeoJSON`) to the bottom of the drawer so core controls remain one click away regardless of scroll depth.
+   - Must fit cleanly on a single row at both `315px` and `460px`.
+
+### 17.2 Focused inline triage sub-views
+
+- Triage workflows (`Live Operational Alerts`, `Tip-and-Cue Playbooks`) must **not** expand vertically above the solution tabs and push primary workflows below the fold.
+- Activating a triage pill swaps the drawer body into a focused inline sub-view (`.ops-triage-view`) with an explicit `← Back` button, title, refresh/evaluate trigger, and severity-coded action cards.
+
+### 17.3 Progressive disclosure: operate vs. configure & test
+
+Separate live operational execution from methodology, overrides, and QA qualification harnesses:
+
+- **Methodology & Provenance Row (`.ops-provenance`)**: Collapse multi-sentence sensor-fusion descriptions, full data-origin strings, run timestamps, and SHA-256 receipts behind a 1-line `Method & provenance` toggle. Keep the compact origin badge (`Live` / `Hybrid` / `Fixture`) and run-history selector visible on the collapsed bar.
+- **Collapsed Overrides & Gate Tests (`.ops-collapsible`)**: Tuck optional numeric overrides (coordinates, wind speed/direction, FAI threshold, dust visibility, sabkha wetness) and deterministic qualification-gate test triggers (`Test Calm Gate`, `Test Algal Gate`, `Simulate AIS coverage gap`) into closed-by-default accordions, badged `Active` or `Gap On` only when modified.
+- **Inner View Switcher (`.ops-inner-tabs`)**: When a domain combines active operational detections with persistent administration (for example Maritime `Contacts & STS` vs. `Standing AIS Watchboxes`), separate them into a 2-way inner switcher rather than stacking admin forms below live detections. Collapse benign/cooperative lists (`Cooperative Matched Vessels`) below anomaly lists.
+
+### 17.4 Semantic hierarchy, KPI strips, and humanized copy
+
+- **No raw internal identifiers or `snake_case` enums in operator copy**: Centralize all domain enum mappings in a presenter module (such as `operationalLabels.ts`) that returns both a human-readable label and an Alloy Pearl semantic tone (`critical`, `high`, `caution`, `positive`, `info`, `neutral`). Never render raw strings like `pinned_qualification_fixture`, `impassable_washout`, `dark_vessel_candidate`, or internal table names in primary UI labels.
+- **KPI Strip (`.ops-kpi-grid`)**: Present 2–3 key operational metrics in structured tabular-numeral cards (mirroring `.sim-metric-card`) rather than unstyled monospace text walls. Apply semantic tint and border emphasis only when values warrant attention (`Obstructed: 1`, `Dark STS: 1`, `TTI: 14.5h`, `Multi-Domain: 2`).
+- **Left-Accent Entity Cards (`.ops-card`, `.ops-compact-row`)**: Use a 3px semantic left border (`data-tone`) paired with a text badge (`.ops-badge`) so severity and status are scannable without color-only encoding.
+- **Provenance Badges**: Map data provenance consistently to `.ops-badge` / `.sim-badge`: `Live PostGIS` (`positive`), `Hybrid PostGIS` (`info`), and `Qualification Fixture` (`caution`).
+
+### 17.5 Epistemic separation, decision controls, and map sync
+
+- **Independent Evidence Channels (`.ops-epistemic-grid`)**: When a workflow fuses independent sources (such as 940 municipal reports, SAR PWTT radar scores, and field-inspector verdicts), render them in separate labeled cells rather than flattening them into one score. Keep micro-labels concise (`940 Calls`, `SAR PWTT`, `Field`) so `315px` drawers never truncate.
+- **Active Decision Controls (`.ops-verdict-group`)**: Replace rows of identical secondary buttons with a segmented control whose current state is explicitly marked via `aria-pressed="true"` and semantic tone styling (`Closed` in critical, `Inspecting` in caution, `Cleared` in positive).
+- **Map Focus & Selection Sync**: Place a compact map-pin `Focus` button (`.ops-focus-btn`) in card headers/rows and mark the focused card with `data-selected="true"` (`--emad-surface-selected` + `--emad-link` border) to link drawer inspection to the map viewport.
+- **Trajectory & Time Checkpoints (`.ops-timeline`)**: Render fixed-interval forecast checkpoints (`+0h`, `+12h`, `+24h`, `+36h`, `+48h`) as a single clickable horizontal timeline strip rather than uneven multi-row button grids.
+- **Bilingual Inline Terms**: Wrap inline Arabic domain terms (for example `<bdi lang="ar">طرق صحراوية</bdi>`, `<bdi lang="ar">تجمع مياه</bdi>`) in `<bdi lang="ar">` so Arabic typography and bidirectional isolation hold inside English sentences.
+
+### 17.6 Modularity, resilience, and visual verification gate
+
+- **Component Decomposition**: Keep drawer orchestrators thin (~200–350 lines) and split domain tabs, shared primitives, triage sub-views, and label presenters into dedicated modules wrapped in an error boundary (`SimPanelErrorBoundary`) so a malformed payload cannot crash the map workspace.
+- **Mandatory Width & Visual QA**: Before merging drawer UI changes, verify every tab and triage state with automated 2x visual captures at both **`315px` (narrow)** and **`460px` (analytical default)** widths, confirming zero console errors, zero tab/label truncation, single-row sticky footers, and Alloy Pearl WCAG AA contrast.
+
+---
 
 **Authority:** This document owns visual design. Product and architecture documents own domain and system behavior. When in doubt, keep the operator informed and the underlying system unchanged.

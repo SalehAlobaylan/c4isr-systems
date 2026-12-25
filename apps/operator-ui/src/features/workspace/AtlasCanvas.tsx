@@ -1,7 +1,7 @@
 import maplibregl, { type GeoJSONSource, type Map as LibreMap } from 'maplibre-gl'
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import type { Feature, FeatureCollection } from 'geojson'
-import { LOCAL_BASEMAP_ONLY, useAPI } from '@/lib/api'
+import { API_TOKEN, LOCAL_BASEMAP_ONLY, useAPI } from '@/lib/api'
 import {
   openStreetArchive,
   openTerrainDemArchive,
@@ -23,6 +23,8 @@ import type { DeconstructPlate } from './BiomeDeconstructor'
 import { SensorVideoPreviews } from '@/components/map/SensorVideoPreviews'
 import type { SensorMediaFeed } from '@/lib/sensorMedia'
 import { resolveTokenColor } from '@/lib/tokens'
+import { registerEmadCogProtocol } from './rasterRangeSource'
+import { getEmadApiToken } from './map-panels/simPlatformGateway'
 import 'maplibre-gl/dist/maplibre-gl.css'
 
 export type Camera = { lng: number; lat: number; zoom: number; bearing: number; pitch: number }
@@ -127,6 +129,8 @@ function formatHoverSummary(
 export function AtlasCanvas({
   proposalOverlay = empty,
   simOverlay = empty,
+  annotationsOverlay = empty,
+  operationalOverlay = empty,
   simClickActive = false,
   onSimClick,
   cameraRef,
@@ -164,13 +168,19 @@ export function AtlasCanvas({
   analyticalOverlay,
   onAnalyticalEdgeClick,
   onAnalyticalPointClick,
+  opsPickActive,
+  onOpsPick,
   sensorFeeds,
   onError,
 }: {
   proposalOverlay?: FeatureCollection
   simOverlay?: FeatureCollection
+  annotationsOverlay?: FeatureCollection
+  operationalOverlay?: FeatureCollection
   simClickActive?: boolean
   onSimClick?: (p: [number, number]) => void
+  opsPickActive?: boolean
+  onOpsPick?: (p: [number, number]) => void
   cameraRef: Ref<AtlasHandle>
   initialCamera: Camera
   onCamera: (c: Camera) => void
@@ -243,6 +253,8 @@ export function AtlasCanvas({
     onDraw,
     simClickActive,
     onSimClick,
+    opsPickActive,
+    onOpsPick,
     onAnalyticalEdgeClick,
     onAnalyticalPointClick,
     onError,
@@ -261,6 +273,8 @@ export function AtlasCanvas({
     onDraw,
     simClickActive,
     onSimClick,
+    opsPickActive,
+    onOpsPick,
     onAnalyticalEdgeClick,
     onAnalyticalPointClick,
     onError,
@@ -557,6 +571,14 @@ export function AtlasCanvas({
       addGeo('selection')
       addGeo('sim-setup')
       addGeo('analytical')
+      addGeo('tactical-annotations')
+      addGeo('operational-solutions')
+      registerEmadCogProtocol(maplibregl, '/api/v1', (): HeadersInit => {
+        const token = getEmadApiToken() || API_TOKEN
+        const h: Record<string, string> = {}
+        if (token) h.Authorization = `Bearer ${token}`
+        return h
+      })
       m.addSource('references', {
         type: 'vector',
         tiles: [`${protocol}://{z}/{x}/{y}/none`],
@@ -601,6 +623,91 @@ export function AtlasCanvas({
         source: 'scope',
         type: 'line',
         paint: { 'line-color': color('--emad-signal-teal'), 'line-width': 2.2, 'line-dasharray': [4, 2] },
+      })
+      // Operational EO/SAR/EW Solutions overlay (Solutions 1-5) using Alloy-Pearl tokens
+      const toneColor = [
+        'match',
+        ['get', 'visualTone'],
+        'critical',
+        color('--emad-status-critical'),
+        'caution',
+        color('--emad-status-caution'),
+        'positive',
+        color('--emad-status-positive'),
+        color('--emad-signal-teal'),
+      ] as maplibregl.ExpressionSpecification
+      m.addLayer({
+        id: 'ops-polygons-fill',
+        source: 'operational-solutions',
+        type: 'fill',
+        filter: ['==', ['geometry-type'], 'Polygon'],
+        paint: { 'fill-color': toneColor, 'fill-opacity': 0.24 },
+      })
+      m.addLayer({
+        id: 'ops-polygons-outline',
+        source: 'operational-solutions',
+        type: 'line',
+        filter: ['==', ['geometry-type'], 'Polygon'],
+        paint: { 'line-color': toneColor, 'line-width': 2, 'line-dasharray': [3, 2] },
+      })
+      m.addLayer({
+        id: 'ops-lines',
+        source: 'operational-solutions',
+        type: 'line',
+        filter: ['==', ['geometry-type'], 'LineString'],
+        paint: {
+          'line-color': toneColor,
+          'line-width': ['case', ['==', ['get', 'visualTone'], 'critical'], 4, 2.8],
+        },
+      })
+      m.addLayer({
+        id: 'ops-points',
+        source: 'operational-solutions',
+        type: 'circle',
+        filter: ['==', ['geometry-type'], 'Point'],
+        paint: {
+          'circle-radius': 6.5,
+          'circle-color': toneColor,
+          'circle-stroke-width': 2,
+          'circle-stroke-color': color('--emad-surface-panel'),
+        },
+      })
+      // Tactical human annotations overlay (human_annotation provenance)
+      m.addLayer({
+        id: 'tactical-annotations-fill',
+        source: 'tactical-annotations',
+        type: 'fill',
+        filter: ['==', ['geometry-type'], 'Polygon'],
+        paint: { 'fill-color': color('--emad-signal-teal'), 'fill-opacity': 0.18 },
+      })
+      m.addLayer({
+        id: 'tactical-annotations-line',
+        source: 'tactical-annotations',
+        type: 'line',
+        filter: ['in', ['geometry-type'], ['literal', ['LineString', 'Polygon']]],
+        paint: { 'line-color': color('--emad-signal-teal'), 'line-width': 2.5 },
+      })
+      m.addLayer({
+        id: 'tactical-annotations-point',
+        source: 'tactical-annotations',
+        type: 'circle',
+        filter: ['==', ['geometry-type'], 'Point'],
+        paint: {
+          'circle-radius': 7,
+          'circle-color': [
+            'match',
+            ['get', 'colorToken'],
+            'critical',
+            color('--emad-status-critical'),
+            'caution',
+            color('--emad-status-caution'),
+            'positive',
+            color('--emad-status-positive'),
+            color('--emad-signal-teal'),
+          ],
+          'circle-stroke-width': 2,
+          'circle-stroke-color': color('--emad-surface-panel'),
+        },
       })
       m.addLayer({
         id: 'ref-fill',
@@ -1081,10 +1188,55 @@ export function AtlasCanvas({
 
       // Instant Alloy Pearl hover tooltip (DOM-ref updated, zero React re-renders!)
       const tip = tooltipEl.current
-      if (callbacks.current.mode !== 'inspect' || callbacks.current.simClickActive) {
+      if (callbacks.current.mode !== 'inspect' || callbacks.current.simClickActive || callbacks.current.opsPickActive) {
         m.getCanvas().style.cursor = 'crosshair'
         hideTooltip()
         return
+      }
+
+      const opsAndAnnLayers = [
+        'ops-points',
+        'ops-lines',
+        'ops-polygons-fill',
+        'tactical-annotations-point',
+        'tactical-annotations-line',
+        'tactical-annotations-fill',
+      ].filter((id) => m.getLayer(id))
+      if (opsAndAnnLayers.length > 0 && tip) {
+        const opsHits = m.queryRenderedFeatures(
+          [
+            [e.point.x - 8, e.point.y - 8],
+            [e.point.x + 8, e.point.y + 8],
+          ],
+          { layers: opsAndAnnLayers },
+        )
+        const topOps = opsHits[0]
+        if (topOps) {
+          const p = (topOps.properties ?? {}) as Record<string, unknown>
+          const title = String(p.title || p.label || p.name || (p.solution ? `Operational ${p.solution}` : 'Tactical annotation'))
+          const detailBits: string[] = []
+          if (p.solution) detailBits.push(String(p.solution).replaceAll('_', ' '))
+          if (p.status) detailBits.push(String(p.status).replaceAll('_', ' '))
+          if (p.classification) detailBits.push(String(p.classification).replaceAll('_', ' '))
+          if (p.verdict) detailBits.push(String(p.verdict).replaceAll('_', ' '))
+          if (p.timeToImpactHours != null) detailBits.push(`TTI ${p.timeToImpactHours}h`)
+          if (p['emad:provenance']) detailBits.push(String(p['emad:provenance']).replaceAll('_', ' '))
+          m.getCanvas().style.cursor = 'pointer'
+          const titleNode = tip.firstElementChild as HTMLElement | null
+          const detailNode = tip.lastElementChild as HTMLElement | null
+          if (titleNode) titleNode.textContent = title
+          if (detailNode) {
+            detailNode.textContent = detailBits.join(' · ') || 'Click to inspect'
+            detailNode.hidden = false
+          }
+          const rect = containerEl.getBoundingClientRect()
+          const maxLeft = Math.max(12, rect.width - 280)
+          const left = Math.min(maxLeft, Math.max(12, Math.round(e.point.x + 14)))
+          const top = e.point.y > 76 ? Math.round(e.point.y - 54) : Math.round(e.point.y + 16)
+          tip.style.transform = `translate3d(${left}px, ${top}px, 0)`
+          tip.hidden = false
+          return
+        }
       }
 
       const featureLayers = Object.keys(layerInfo)
@@ -1165,6 +1317,10 @@ export function AtlasCanvas({
     })
 
     m.on('click', async (e) => {
+      if (callbacks.current.opsPickActive && callbacks.current.onOpsPick) {
+        callbacks.current.onOpsPick([e.lngLat.lng, e.lngLat.lat])
+        return
+      }
       if (callbacks.current.simClickActive && callbacks.current.onSimClick) {
         callbacks.current.onSimClick([e.lngLat.lng, e.lngLat.lat])
         return
@@ -1172,6 +1328,42 @@ export function AtlasCanvas({
       if (callbacks.current.mode !== 'inspect') {
         callbacks.current.onDraw([e.lngLat.lng, e.lngLat.lat])
         return
+      }
+      const opsAndAnnLayers = [
+        'ops-points',
+        'ops-lines',
+        'ops-polygons-fill',
+        'tactical-annotations-point',
+        'tactical-annotations-line',
+        'tactical-annotations-fill',
+      ].filter((id) => m.getLayer(id))
+      if (opsAndAnnLayers.length > 0) {
+        const opsHits = m.queryRenderedFeatures(
+          [
+            [e.point.x - 10, e.point.y - 10],
+            [e.point.x + 10, e.point.y + 10],
+          ],
+          { layers: opsAndAnnLayers },
+        )
+        if (opsHits.length > 0) {
+          const mapped: Feature[] = opsHits.slice(0, 6).map((f) => {
+            const p = (f.properties ?? {}) as Record<string, unknown>
+            const isOps = Boolean(p.solution)
+            return {
+              type: 'Feature',
+              id: f.id ?? String(p.id ?? p.title ?? p.label ?? ''),
+              geometry: f.geometry,
+              properties: {
+                ...p,
+                kind: isOps ? 'operational' : 'annotation',
+                title: String(p.title || p.label || p.name || (isOps ? 'Operational Finding' : 'Tactical Annotation')),
+                source: isOps ? `EMAD Operational (${String(p.solution)})` : 'Operator Tactical Annotation',
+              },
+            }
+          })
+          callbacks.current.onSelect(mapped)
+          return
+        }
       }
       if (callbacks.current.onAnalyticalEdgeClick && m.getLayer('analytical-line')) {
         const edgeHits = m.queryRenderedFeatures(
@@ -1572,6 +1764,14 @@ export function AtlasCanvas({
   useEffect(() => {
     if (ready) (map.current?.getSource('analytical') as GeoJSONSource)?.setData(analyticalOverlay ?? empty)
   }, [ready, analyticalOverlay])
+
+  useEffect(() => {
+    if (ready) (map.current?.getSource('tactical-annotations') as GeoJSONSource)?.setData(annotationsOverlay ?? empty)
+  }, [ready, annotationsOverlay])
+
+  useEffect(() => {
+    if (ready) (map.current?.getSource('operational-solutions') as GeoJSONSource)?.setData(operationalOverlay ?? empty)
+  }, [ready, operationalOverlay])
 
   useEffect(() => {
     const m = map.current

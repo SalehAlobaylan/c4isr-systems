@@ -2,6 +2,7 @@ import {useState, type FormEvent} from 'react'
 import {useAPI} from '@/lib/api'
 import type {components} from '@/lib/openapi.generated'
 import {useWorkspace} from '@/lib/workspaceContext'
+import {RetainedEvidenceFields} from './RetainedEvidenceFields'
 
 type Release = components['schemas']['EnvironmentRelease']
 type Review = components['schemas']['CivilianAerialReview']
@@ -48,11 +49,8 @@ export function CivilianAerialReview({release}: {release: Release}) {
     <summary>Civilian aerial inspection replay</summary>
     <form onSubmit={event => void submit(event)} onChange={() => {setReview(undefined); setError('')}}>
       <fieldset disabled={busy} className="space-y-2">
-        <label className="block">Source ID<input name="sourceId" className="atlas-field" maxLength={128} required /></label>
-        <label className="block">Reviewed admission ID<input name="admissionId" className="atlas-field" maxLength={128} required /></label>
-        <label className="block">Aerial package SHA-256<input name="inputSha256" className="atlas-field" pattern="[A-Fa-f0-9]{64}" required /></label>
+        <RetainedEvidenceFields release={release} shaLabel="Aerial package SHA-256" fileLabel="Reviewed aerial JSON" />
         <label className="block">Evidence cutoff in UTC<input name="knownAt" className="atlas-field" type="datetime-local" step={1} required /></label>
-        <label className="block">Reviewed aerial JSON<input name="file" type="file" className="atlas-field" accept=".json,application/json" required /></label>
         <button className="ux-button" type="submit">{busy ? 'Reviewing…' : 'Review aerial evidence'}</button>
       </fieldset>
     </form>

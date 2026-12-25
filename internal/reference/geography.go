@@ -136,12 +136,8 @@ func (s *Service) AdmitGeography(ctx context.Context, in GeographyInput) (Geogra
 	return out, duplicate, err
 }
 
-const regionSelect = `SELECT g.id,ST_AsGeoJSON(g.geometry,17),g.properties||jsonb_build_object('regionKey',g.region_key,'parentKey',g.parent_key,'kind',g.kind,'name',g.name,'releaseId',(SELECT h.release_id FROM geographic_release_heads h WHERE h.source_id=g.source_id AND EXISTS(SELECT 1 FROM geographic_release_editions re WHERE re.release_id=h.release_id AND re.edition_id=g.edition_id)),'editionId',g.edition_id,'sourceId',g.source_id,'version',e.document->>'version','rights',e.document->'rights','sha256',e.document->>'sha256','admittedAt',e.document->>'admittedAt','admittedBy',e.document->>'admittedBy','attribution',e.document#>>'{rights,attribution}','receipt',e.document->'receipt','bounds',jsonb_build_array(ST_XMin(g.geometry),ST_YMin(g.geometry),ST_XMax(g.geometry),ST_YMax(g.geometry))),emad_geographic_match_v1(g.name,g.aliases,$1),count(*)OVER() FROM geographic_regions g JOIN geographic_editions e ON e.id=g.edition_id `
-
 // GeographyDiscoveryCTE selects complete per-source release heads for display discovery.
-const GeographyDiscoveryCTE = latestRegions
-
-const latestRegions = `WITH chosen AS(SELECT DISTINCT ON(g.source_id,g.region_key) g.id FROM geographic_regions g JOIN geographic_editions e ON e.id=g.edition_id LEFT JOIN geographic_release_heads h ON h.source_id=g.source_id AND h.scope_id=g.scope_id WHERE (h.release_id IS NULL AND NOT COALESCE((e.document->>'staged')::boolean,false)) OR EXISTS(SELECT 1 FROM geographic_release_editions re WHERE re.release_id=h.release_id AND re.edition_id=g.edition_id) ORDER BY g.source_id,g.region_key,(e.document->>'admittedAt')::timestamptz DESC,g.id DESC) `
+const GeographyDiscoveryCTE = `WITH chosen AS(SELECT region_id AS id FROM geographic_region_current) `
 
 func (s *Service) Geography(ctx context.Context, q, parent, kind, id string, offset int, selectors ...string) (Viewport, error) {
 	out := Viewport{Type: "FeatureCollection", Features: []Feature{}}
@@ -169,12 +165,38 @@ func (s *Service) Geography(ctx context.Context, q, parent, kind, id string, off
 	}
 	// Exact retained IDs never pass through latest discovery. An explicit
 	// edition/release likewise keeps its own complete source-qualified hierarchy.
-	prefix, join := latestRegions, `JOIN chosen c ON c.id=g.id `
+	joinCurrent := `JOIN geographic_region_current c ON c.region_id=g.id AND c.scope_id=g.scope_id `
 	if id != "" || release != "" || edition != "" {
-		prefix = ""
-		join = ""
+		joinCurrent = ""
 	}
-	rows, e := db.Scoped(s.pool).Query(ctx, prefix+regionSelect+join+`WHERE ($1='' OR emad_geographic_match_v1(g.name,g.aliases,$1) IS NOT NULL) AND ($2='' OR g.parent_key=$2) AND ($3='' OR g.kind=$3) AND ($4='' OR g.id=$4) AND ($6::text='' OR g.source_id=$6) AND ($7::text='' OR EXISTS(SELECT 1 FROM geographic_release_editions re WHERE re.release_id=$7 AND re.edition_id=g.edition_id)) AND ($8::text='' OR g.edition_id=$8) ORDER BY CASE emad_geographic_match_v1(g.name,g.aliases,$1) WHEN 'exact' THEN 0 WHEN 'alias' THEN 1 ELSE 2 END,g.kind,g.name,g.id LIMIT 300 OFFSET $5`, q, parent, kind, id, offset, source, release, edition)
+	// Two-stage paged query: rank, count, and slice <= 300 rows BEFORE calling
+	// ST_AsGeoJSON / ST_XMin / ST_YMin / jsonb_build_object on polygons.
+	// When $1 is non-empty, include an indexable LIKE pre-filter backed by
+	// geographic_regions_search_trgm (gin_trgm_ops) alongside exact/alias matching.
+	query := `WITH paged AS (
+ SELECT g.id, g.scope_id, emad_geographic_match_v1(g.name,g.aliases,$1) AS match_kind, count(*) OVER() AS total_count,
+  CASE emad_geographic_match_v1(g.name,g.aliases,$1) WHEN 'exact' THEN 0 WHEN 'alias' THEN 1 ELSE 2 END AS match_rank,
+  g.kind, g.name
+ FROM geographic_regions g ` + joinCurrent + `
+ WHERE ($1='' OR (
+   (emad_geographic_search_ar_v1($1)<>'' AND emad_geographic_search_ar_v1(g.name || ' ' || g.aliases) LIKE '%' || replace(replace(replace(emad_geographic_search_ar_v1($1), E'\\', E'\\\\'), '%', E'\\%'), '_', E'\\_') || '%')
+   OR (emad_geographic_search_ar_v1($1)='' AND emad_geographic_match_v1(g.name,g.aliases,$1) IS NOT NULL)
+ )) AND ($1='' OR emad_geographic_match_v1(g.name,g.aliases,$1) IS NOT NULL)
+   AND ($2='' OR g.parent_key=$2) AND ($3='' OR g.kind=$3) AND ($4='' OR g.id=$4)
+   AND ($6::text='' OR g.source_id=$6)
+   AND ($7::text='' OR EXISTS(SELECT 1 FROM geographic_release_editions re WHERE re.release_id=$7 AND re.edition_id=g.edition_id))
+   AND ($8::text='' OR g.edition_id=$8)
+ ORDER BY match_rank, g.kind, g.name, g.id
+ LIMIT 300 OFFSET $5
+)
+SELECT g.id, ST_AsGeoJSON(g.geometry,17),
+ g.properties||jsonb_build_object('regionKey',g.region_key,'parentKey',g.parent_key,'kind',g.kind,'name',g.name,'releaseId',(SELECT h.release_id FROM geographic_release_heads h WHERE h.source_id=g.source_id AND EXISTS(SELECT 1 FROM geographic_release_editions re WHERE re.release_id=h.release_id AND re.edition_id=g.edition_id)),'editionId',g.edition_id,'sourceId',g.source_id,'version',e.document->>'version','rights',e.document->'rights','sha256',e.document->>'sha256','admittedAt',e.document->>'admittedAt','admittedBy',e.document->>'admittedBy','attribution',e.document#>>'{rights,attribution}','receipt',e.document->'receipt','bounds',jsonb_build_array(ST_XMin(g.geometry),ST_YMin(g.geometry),ST_XMax(g.geometry),ST_YMax(g.geometry))),
+ p.match_kind, p.total_count
+FROM paged p
+JOIN geographic_regions g ON g.id=p.id AND g.scope_id=p.scope_id
+JOIN geographic_editions e ON e.id=g.edition_id AND e.scope_id=g.scope_id
+ORDER BY p.match_rank, p.kind, p.name, p.id`
+	rows, e := db.Scoped(s.pool).Query(ctx, query, q, parent, kind, id, offset, source, release, edition)
 	if e != nil {
 		return out, e
 	}

@@ -27,9 +27,12 @@ def work(api, claim):
         quality=artifact(api,directory/'quality.png',source,'imagery_preview','image/png',admission_id=admission)
         receipt=artifact(api,directory/'receipts.json',source,'imagery_capture',admission_id=admission)
         windows=[]
-        for name in ['B04_10m.tif','B08_10m.tif','SCL_20m.tif','B03_10m.tif','B02_10m.tif']:
+        for name in ['B04_10m.tif','B08_10m.tif','SCL_20m.tif','B03_10m.tif','B02_10m.tif','B06_20m.tif','B07_20m.tif','B8A_20m.tif','B11_20m.tif','B12_20m.tif']:
             if stopped.is_set():return
-            windows.append(artifact(api,directory/name,source,'imagery_window','image/tiff',admission_id=admission)['id'])
+            path = directory / name
+            if not path.exists():
+                continue
+            windows.append(artifact(api,path,source,'imagery_window','image/tiff',admission_id=admission)['id'])
         scope=job['input'].get('scope')
         scope_input={'scope':{'area':{'revisionId':scope['area']['revisionId']},'temporal':{k:v for k,v in scope['temporal'].items() if k in ('mode','interval','revisionView','asOf','timezone','backgroundImagery')}}} if scope else {}
         prepared=api.call('POST','/imagery/jobs',{'requestKey':'capture-prepare-'+subset['sha256'][:32]+('-'+scope['scopeHash'][:16] if scope else ''),'kind':'PREPARE','captureId':job['id'],'sceneId':job['input']['scene']['id'],'artifactId':subset['id'],**scope_input})

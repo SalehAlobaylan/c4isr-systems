@@ -13,6 +13,40 @@ from rasterio.transform import from_bounds as grid_transform
 from recovery_data import DATA, encoded, sha, store_json, png, now
 
 
+REQUIRED_BANDS = ['B04_10m', 'B08_10m', 'SCL_20m', 'B03_10m', 'B02_10m']
+OPTIONAL_SWIR_REDEDGE_BANDS = ['B06_20m', 'B07_20m', 'B8A_20m', 'B11_20m', 'B12_20m']
+EARTHDATA_AUTH_HOSTS = ('urs.earthdata.nasa.gov', 'datapool.asf.alaska.edu', 'data.lpdaac.earthdatacloud.nasa.gov')
+PRESIGNED_S3_SUFFIXES = ('.s3.us-west-2.amazonaws.com', '.s3.amazonaws.com', 'asf-cumulus-prod-protected.s3.us-west-2.amazonaws.com')
+
+
+def earthdata_get(url, token, headers=None, timeout=30, max_hops=5):
+    """Follow allowlisted NASA Earthdata / ASF DAAC 302 redirects while stripping
+    Authorization on cross-host hops to presigned S3 URLs (prevents AWS 400 InvalidArgument)
+    and preserving Range / If-Range headers."""
+    req_headers = dict(headers or {})
+    current = url
+    for _ in range(max_hops):
+        parsed = urlsplit(current)
+        if parsed.scheme != 'https':
+            raise ValueError('Earthdata range fetch requires HTTPS')
+        hop_headers = dict(req_headers)
+        if any(parsed.netloc == h or parsed.netloc.endswith('.' + h) for h in EARTHDATA_AUTH_HOSTS):
+            if token:
+                hop_headers['Authorization'] = 'Bearer ' + token
+        elif any(parsed.netloc.endswith(s) for s in PRESIGNED_S3_SUFFIXES):
+            hop_headers.pop('Authorization', None)
+        else:
+            raise ValueError('Unadmitted Earthdata redirect host: ' + parsed.netloc)
+        resp = requests.get(current, headers=hop_headers, timeout=timeout, allow_redirects=False, stream=True)
+        if resp.status_code in (301, 302, 303, 307, 308) and resp.headers.get('Location'):
+            nxt = resp.headers['Location']
+            resp.close()
+            current = nxt
+            continue
+        return resp
+    raise ValueError('Too many Earthdata redirects')
+
+
 def capture(scene, bounds, size=128, cancelled=None):
     if scene['collection'] != 'sentinel-2-c1-l2a':
         raise ValueError('Automatic capture requires the independently admitted C1 source')
@@ -28,7 +62,8 @@ def capture(scene, bounds, size=128, cancelled=None):
     destination.mkdir(parents=True, exist_ok=True)
     target = grid_transform(bounds['west'], bounds['south'], bounds['east'], bounds['north'], size, size)
     hashes, receipts, bands, colour = {}, {}, {}, {}
-    for key in ['B04_10m', 'B08_10m', 'SCL_20m', 'B03_10m', 'B02_10m']:
+    capture_keys = list(REQUIRED_BANDS) + [k for k in OPTIONAL_SWIR_REDEDGE_BANDS if k in scene.get('assets', {})]
+    for key in capture_keys:
         if cancelled is not None and cancelled.is_set():raise RuntimeError('capture_lease_unavailable')
         href = scene['assets'][key]['href']
         parsed = urlsplit(href)
@@ -53,9 +88,14 @@ def capture(scene, bounds, size=128, cancelled=None):
                     raise ValueError('Capture window is outside the source or exceeds 4M pixels')
                 array = source.read(1, window=window)
                 profile = source.profile.copy()
-                profile.update(driver='GTiff', width=array.shape[1], height=array.shape[0], transform=source.window_transform(window), compress='deflate', tiled=False)
-                profile.pop('blockxsize', None); profile.pop('blockysize', None)
-                with rasterio.open(local, 'w', **profile) as retained: retained.write(array, 1)
+                # Write tiled Cloud-Optimized GeoTIFFs with internal overviews for HTTP 206 streaming.
+                tile_w = 256 if array.shape[1] >= 256 else max(16, (array.shape[1] // 16) * 16)
+                tile_h = 256 if array.shape[0] >= 256 else max(16, (array.shape[0] // 16) * 16)
+                profile.update(driver='GTiff', width=array.shape[1], height=array.shape[0], transform=source.window_transform(window), compress='deflate', tiled=True, blockxsize=tile_w, blockysize=tile_h)
+                with rasterio.open(local, 'w', **profile) as retained:
+                    retained.write(array, 1)
+                    if array.shape[0] >= 64 and array.shape[1] >= 64:
+                        retained.build_overviews([2, 4], Resampling.nearest if key == 'SCL_20m' else Resampling.average)
                 out = np.full((size, size), 0 if key == 'SCL_20m' else np.nan, dtype=np.float32)
                 reproject(array, out, src_transform=profile['transform'], src_crs=source.crs, src_nodata=0,
                           dst_transform=target, dst_crs='EPSG:4326', dst_nodata=0 if key == 'SCL_20m' else np.nan,

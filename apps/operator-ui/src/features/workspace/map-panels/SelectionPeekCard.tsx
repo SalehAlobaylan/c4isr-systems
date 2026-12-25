@@ -27,6 +27,7 @@ interface SelectionPeekCardProps {
   onProbeHere?: (lng: number, lat: number) => void
   onOpenAoiCutout?: () => void
   onOpenPlaceIntel?: (feature: Feature) => void
+  onRemoveAnnotation?: (id: string) => void
 }
 
 function geometryCenter(geometry?: Geometry | null): [number, number] | null {
@@ -93,6 +94,7 @@ export function SelectionPeekCard({
   onProbeHere,
   onOpenAoiCutout,
   onOpenPlaceIntel,
+  onRemoveAnnotation,
 }: SelectionPeekCardProps) {
   const record = selected[0]
 
@@ -175,6 +177,49 @@ export function SelectionPeekCard({
                 <span className="ux-muted"> · {String(props.originCountry)}</span>
               ) : null}
             </p>
+          )}
+
+          {props.kind === 'operational' && (
+            <div className="space-y-1.5 rounded border border-[var(--emad-border-subtle)] bg-[var(--emad-surface-inset)] p-2 text-[11px]">
+              <div className="flex flex-wrap gap-1.5 font-mono">
+                {props.solution && <span className="ux-status">{String(props.solution).replaceAll('_', ' ')}</span>}
+                {props.classification && <span className="ux-status">{String(props.classification).replaceAll('_', ' ')}</span>}
+                {props.verdict && <span className="ux-status">{String(props.verdict).replaceAll('_', ' ')}</span>}
+                {props['emad:provenance'] && (
+                  <span className="ux-status">{String(props['emad:provenance']).replaceAll('_', ' ')}</span>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[var(--emad-text-secondary)]">
+                {props.voiScore != null && <span>VoI Score: <strong>{String(props.voiScore)}</strong></span>}
+                {props.worldPopIsolated != null && <span>Pop Isolated: <strong>{Number(props.worldPopIsolated).toLocaleString()}</strong></span>}
+                {props.detourMinutes != null && <span>Detour: <strong>+{String(props.detourMinutes)} min</strong></span>}
+                {props.residualDistanceM != null && <span>SAR Residual: <strong>{String(props.residualDistanceM)} m</strong></span>}
+                {props.lengthM != null && <span>Length: <strong>{String(props.lengthM)} m</strong></span>}
+                {props.timeToImpactHours != null && <span>Intake TTI: <strong>{String(props.timeToImpactHours)} h</strong></span>}
+                {props.hazardScore != null && <span>Hazard: <strong>{String(props.hazardScore)}</strong></span>}
+                {props.mndwi != null && <span>MNDWI: <strong>{String(props.mndwi)}</strong></span>}
+                {props.rbr != null && <span>RBR: <strong>{String(props.rbr)}</strong></span>}
+              </div>
+              {props.fieldInspectorVerdict && (
+                <div className="text-[10px] text-[var(--emad-text-primary)]">
+                  Field Inspector Verdict: <strong className="font-mono">{String(props.fieldInspectorVerdict).replaceAll('_', ' ')}</strong>
+                </div>
+              )}
+            </div>
+          )}
+
+          {props.kind === 'annotation' && (
+            <div className="space-y-1 rounded border border-[var(--emad-border-subtle)] bg-[var(--emad-surface-inset)] p-2 text-[11px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="ux-status font-mono">{String(props['emad:provenance'] ?? 'human_annotation')}</span>
+                {center && (
+                  <span className="font-mono text-[10px] text-[var(--emad-text-secondary)]">
+                    {center[1].toFixed(4)}°, {center[0].toFixed(4)}°
+                  </span>
+                )}
+              </div>
+              {props.notes && <p className="text-[var(--emad-text-secondary)]">{String(props.notes)}</p>}
+            </div>
           )}
 
           <p className="map-peek-meta">
@@ -278,11 +323,23 @@ export function SelectionPeekCard({
               Place Intel
             </button>
           )}
+          {props.kind === 'annotation' && onRemoveAnnotation && (
+            <button
+              type="button"
+              className="ux-button"
+              onClick={() => {
+                onRemoveAnnotation(String(record.id ?? props.id ?? ''))
+                onClearSelection()
+              }}
+            >
+              Remove annotation
+            </button>
+          )}
           <button
             type="button"
             className="ux-button ml-auto"
             onClick={onInspect}
-            disabled={Boolean(props.aggregate)}
+            disabled={Boolean(props.aggregate) || props.kind === 'operational' || props.kind === 'annotation'}
           >
             Inspect
           </button>

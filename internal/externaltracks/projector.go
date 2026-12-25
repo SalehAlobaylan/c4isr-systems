@@ -40,7 +40,7 @@ func (p Projector) Project(ctx context.Context, tx pgx.Tx, e publicingest.Eviden
 	if e.Moving == nil {
 		return nil
 	}
-	if e.NormalizerVersion != publicingest.OpenSkyAdapter && e.NormalizerVersion != publicingest.AISAdapter {
+	if e.NormalizerVersion != publicingest.OpenSkyAdapter && e.NormalizerVersion != publicingest.AISAdapter && e.NormalizerVersion != publicingest.ADSBLolAdapter {
 		return apperr.Validation("moving projection requires a supported native normalizer")
 	}
 	o := *e.Moving

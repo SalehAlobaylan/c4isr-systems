@@ -1,4 +1,6 @@
 import {
+  useEffect,
+  useRef,
   useState,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -52,6 +54,13 @@ export function MapDrawer({
   children,
 }: MapDrawerProps) {
   const [dragging, setDragging] = useState(false)
+  const bodyRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (open && bodyRef.current) {
+      bodyRef.current.scrollTop = 0
+    }
+  }, [open, title])
 
   const onResizeStart = (event: ReactPointerEvent<HTMLDivElement>) => {
     event.preventDefault()
@@ -142,7 +151,7 @@ export function MapDrawer({
             </button>
           </div>
         </header>
-        <div className="map-drawer-body">{children}</div>
+        <div ref={bodyRef} className="map-drawer-body">{children}</div>
       </section>
 
       {open && size !== 'full' && (

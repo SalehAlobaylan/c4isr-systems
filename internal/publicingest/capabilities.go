@@ -55,6 +55,16 @@ func Capability(adapter string) AdapterCapability {
 	case OpenSkyAdapter:
 		v.Family = "aircraft"
 		v.Credentials = "anonymous or server OAuth; current snapshot only"
+	case ADSBLolAdapter:
+		v.Family = "aircraft"
+		v.Historical = true
+		v.Credentials = "public ODbL community feed; navigation-quality indicator only"
+	case RadarOpticalAdapterV:
+		v.Family = "imagery"
+		v.Historical = true
+		v.Capture = true
+		v.Analysis = true
+		v.Credentials = "public CMR/ASF STAC; Earthdata token for protected rasters"
 	case AISAdapter:
 		v.Family = "vessels"
 		v.Credentials = "server key and reviewed permission; current stream only"
@@ -82,7 +92,7 @@ func Capability(adapter string) AdapterCapability {
 }
 func CapabilityInventory() []AdapterCapability {
 	out := []AdapterCapability{}
-	for _, a := range []string{USGSAdapter, FIRMSAdapter, EarthSearchAdapter, STACAdapter, METARAdapter, GDACSAdapter, GDACSRSSAdapter, EONETAdapter, OpenSkyAdapter, AISAdapter, "reference-import-v1", "dem-import-v1"} {
+	for _, a := range []string{USGSAdapter, FIRMSAdapter, EarthSearchAdapter, STACAdapter, RadarOpticalAdapterV, METARAdapter, GDACSAdapter, GDACSRSSAdapter, EONETAdapter, OpenSkyAdapter, ADSBLolAdapter, AISAdapter, "reference-import-v1", "dem-import-v1"} {
 		out = append(out, Capability(a))
 	}
 	return out

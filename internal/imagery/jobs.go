@@ -6,6 +6,7 @@ import (
 	"errors"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/analystscope"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/artifacts"
+	"github.com/SalehAlobaylan/c4isr-systems/internal/events"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/imageryanalysis"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/platform/access"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/platform/apperr"
@@ -131,7 +132,19 @@ func (s *Service) Submit(ctx context.Context, in SubmitInput) (Job, error) {
 	if e != nil {
 		return Job{}, e
 	}
-	return s.Job(ctx, id)
+	out, err := s.Job(ctx, id)
+	if err == nil {
+		s.emitProcess(ctx, events.ProcessLifecycle{
+			EventTopic: events.TopicProcessQueued,
+			ProcessID:  out.ID,
+			SourceID:   out.SourceID,
+			Kind:       "imagery_analysis",
+			Title:      out.Input.Kind + " · " + out.ID,
+			Progress:   5,
+			Stage:      "Queued",
+		})
+	}
+	return out, err
 }
 func (s *Service) submit(ctx context.Context, in SubmitInput) (Job, error) {
 	if e := artifacts.Public(ctx, "imagery.jobs.submit"); e != nil {
@@ -176,8 +189,52 @@ func (s *Service) submit(ctx context.Context, in SubmitInput) (Job, error) {
 			input.PreparationIDs = append(input.PreparationIDs, id)
 		}
 		b, a := input.Scenes[0], input.Scenes[1]
-		if b.SourceID != a.SourceID || b.ID == a.ID || !a.AcquiredAt.After(b.AcquiredAt) || a.AcquiredAt.Sub(b.AcquiredAt) > 90*24*time.Hour || b.Platform != a.Platform || b.Tile != a.Tile || b.Orbit != a.Orbit || b.ProcessingVersion != a.ProcessingVersion {
+		maxSpan := 90 * 24 * time.Hour
+		if in.Parameters.MaxSpanDays > 0 {
+			maxSpan = time.Duration(in.Parameters.MaxSpanDays) * 24 * time.Hour
+		}
+		sameS2 := func(p string) bool { return p == "sentinel-2a" || p == "sentinel-2b" || p == "sentinel-2c" }
+		sameHLS := func(p string) bool { return p == "hls-s30" || p == "hls-l30" || sameS2(p) }
+		platformOK := b.Platform == a.Platform || (in.Parameters.AllowCrossPlatform && ((sameS2(b.Platform) && sameS2(a.Platform)) || (sameHLS(b.Platform) && sameHLS(a.Platform))))
+		if b.SourceID != a.SourceID || b.ID == a.ID || !a.AcquiredAt.After(b.AcquiredAt) || a.AcquiredAt.Sub(b.AcquiredAt) > maxSpan || !platformOK || b.Tile != a.Tile || b.Orbit != a.Orbit || b.ProcessingVersion != a.ProcessingVersion {
 			return Job{}, apperr.Validation("scene time, source, platform, orbit, tile or processing baseline are incomparable")
+		}
+	} else if in.Kind == "DNBR_SERIES" || in.Kind == "NISAR_CCD" || in.Kind == "SAR_PWTT" {
+		minScenes := 2
+		if in.Kind == "NISAR_CCD" {
+			minScenes = 3 // Requires at least a pre-event baseline pair + co-event pass
+		}
+		if len(in.PreparationIDs) < minScenes || len(in.PreparationIDs) > 24 || in.Parameters.Validate() != nil {
+			return Job{}, apperr.Validation("multi-date or radar job requires valid prepared scene stack and parameters")
+		}
+		switch in.Kind {
+		case "DNBR_SERIES":
+			input.Algorithm = "emad.arid-optical-series.v1"
+		case "NISAR_CCD":
+			input.Algorithm = "emad.nisar-ccd.v1"
+		case "SAR_PWTT":
+			input.Algorithm = "emad.sar-pwtt.v1"
+		}
+		seen := map[string]bool{}
+		for _, id := range in.PreparationIDs {
+			if seen[id] {
+				return Job{}, apperr.Validation("duplicate preparation in scene stack")
+			}
+			seen[id] = true
+			j, e := s.Job(ctx, id)
+			if e != nil {
+				return Job{}, e
+			}
+			if j.Status != "SUCCEEDED" || j.Input.Kind != "PREPARE" || j.Result == nil || len(j.Input.Scenes) != 1 || len(j.Input.Artifacts) != 1 {
+				return Job{}, apperr.Conflict("all scene preparations in stack must be complete")
+			}
+			a, e := s.Artifacts.Ready(ctx, j.Input.Artifacts[0].ID)
+			if e != nil {
+				return Job{}, e
+			}
+			input.Scenes = append(input.Scenes, j.Input.Scenes[0])
+			input.Artifacts = append(input.Artifacts, a)
+			input.PreparationIDs = append(input.PreparationIDs, id)
 		}
 	} else {
 		return Job{}, apperr.Validation("unsupported imagery job kind")
@@ -338,7 +395,19 @@ func (s *Service) Cancel(ctx context.Context, id string) (Job, error) {
 	if e != nil {
 		return j, e
 	}
-	return s.Job(ctx, id)
+	updated, err := s.Job(ctx, id)
+	if err == nil {
+		s.emitProcess(ctx, events.ProcessLifecycle{
+			EventTopic: events.TopicProcessCanceled,
+			ProcessID:  updated.ID,
+			SourceID:   updated.SourceID,
+			Kind:       "imagery_analysis",
+			Title:      updated.Input.Kind + " · " + updated.ID,
+			Progress:   0,
+			Stage:      "Canceled by analyst",
+		})
+	}
+	return updated, err
 }
 func (s *Service) Retry(ctx context.Context, id string) (Job, error) {
 	if e := artifacts.Public(ctx, "imagery.jobs.submit"); e != nil {

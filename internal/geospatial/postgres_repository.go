@@ -2,6 +2,7 @@ package geospatial
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -171,24 +172,45 @@ func (r *PostgresRepository) ReconcileStates(ctx context.Context, trackID string
 // ST_Intersects rather than ST_Contains: a wildfire burning across a boundary
 // is an operational fact even though the geofence does not contain it.
 func (r *PostgresRepository) IntersectingArea(ctx context.Context, area AreaOverlap) ([]Geofence, error) {
-	rows, err := dbgen.New(platformdb.Scoped(r.pool)).GeofencesIntersectingArea(ctx, area.GeoJSON)
+	rows, err := platformdb.Scoped(r.pool).Query(ctx, `
+		SELECT id, name, type, severity, metadata,
+		       ST_Area(ST_Intersection(
+		           geometry::geography,
+		           ST_GeomFromGeoJSON($1::text)::geography
+		       ))::float8 AS overlap_m2
+		FROM geofences
+		WHERE active = true
+		  AND ST_Intersects(geometry, ST_GeomFromGeoJSON($1::text))
+		ORDER BY overlap_m2 DESC`, area.GeoJSON)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Geofence, 0, len(rows))
-	for _, row := range rows {
+	defer rows.Close()
+	out := make([]Geofence, 0)
+	for rows.Next() {
+		var id, name, kind, severity string
+		var metaRaw []byte
+		var overlapM2 float64
+		if err := rows.Scan(&id, &name, &kind, &severity, &metaRaw, &overlapM2); err != nil {
+			return nil, err
+		}
+		meta := map[string]any{}
+		if len(metaRaw) > 0 {
+			_ = json.Unmarshal(metaRaw, &meta)
+		}
+		// Overlap is preserved in metadata rather than added as a field so
+		// the domain type stays identical to a point-derived geofence.
+		meta["overlapM2"] = overlapM2
 		out = append(out, Geofence{
-			ID:       row.ID,
-			Name:     row.Name,
-			Type:     Type(row.Type),
-			Severity: Severity(row.Severity),
+			ID:       id,
+			Name:     name,
+			Type:     Type(kind),
+			Severity: Severity(severity),
 			Active:   true,
-			// Overlap is preserved in metadata rather than added as a field so
-			// the domain type stays identical to a point-derived geofence.
-			Metadata: map[string]any{"overlapM2": row.OverlapM2},
+			Metadata: meta,
 		})
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 // AssetsWithinRadius lists assets with a position inside the radius, nearest

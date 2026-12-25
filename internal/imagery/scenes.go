@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/artifacts"
+	"github.com/SalehAlobaylan/c4isr-systems/internal/events"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/platform/apperr"
 	platformdb "github.com/SalehAlobaylan/c4isr-systems/internal/platform/db"
 	"github.com/SalehAlobaylan/c4isr-systems/internal/platform/queryscope"
@@ -36,11 +37,11 @@ func (p Projector) Project(ctx context.Context, tx pgx.Tx, e publicingest.Eviden
 			return err
 		}
 	}
-	if e.NormalizerVersion != publicingest.STACAdapter && e.NormalizerVersion != publicingest.EarthSearchAdapter {
+	if e.NormalizerVersion != publicingest.STACAdapter && e.NormalizerVersion != publicingest.EarthSearchAdapter && e.NormalizerVersion != publicingest.RadarOpticalAdapterV {
 		return nil
 	}
 	var m publicingest.SceneMetadata
-	if json.Unmarshal(e.Scene, &m) != nil || m.Schema != "emad.scene.v1" {
+	if json.Unmarshal(e.Scene, &m) != nil || (m.Schema != "emad.scene.v1" && m.Schema != "emad.multimodal-scene.v1") {
 		return apperr.Validation("invalid normalized scene")
 	}
 	var admissionRaw []byte
@@ -60,9 +61,24 @@ func (p Projector) Project(ctx context.Context, tx pgx.Tx, e publicingest.Eviden
 type Service struct {
 	Pool      *pgxpool.Pool
 	Artifacts *artifacts.Service
+	Bus       *events.Dispatcher
 }
 
-func NewService(p *pgxpool.Pool, a *artifacts.Service) *Service { return &Service{p, a} }
+func NewService(p *pgxpool.Pool, a *artifacts.Service) *Service { return &Service{Pool: p, Artifacts: a} }
+
+// SetBus attaches the domain event dispatcher for realtime process.* updates
+// and automated arearule geofence evaluation of completed imagery findings.
+func (s *Service) SetBus(bus *events.Dispatcher) { s.Bus = bus }
+
+func (s *Service) emitProcess(ctx context.Context, ev events.ProcessLifecycle) {
+	if s == nil || s.Bus == nil {
+		return
+	}
+	if ev.At.IsZero() {
+		ev.At = time.Now().UTC()
+	}
+	s.Bus.Publish(ctx, ev)
+}
 func (s *Service) Scene(ctx context.Context, id string) (Scene, error) {
 	var out Scene
 	if e := artifacts.Public(ctx, "sources.read"); e != nil {

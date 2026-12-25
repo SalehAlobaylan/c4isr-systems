@@ -1,6 +1,7 @@
 import { XIcon } from '@/components/icons'
 import type { ScopeInput } from '@/lib/api'
 import type { AtlasLayer, Camera } from '../AtlasCanvas'
+import { BriefingCardExporter } from '../BriefingCardExporter'
 
 export interface MapBookmark {
   id: string
@@ -16,6 +17,8 @@ export interface MapBookmark {
 interface SavedViewsPanelProps {
   bookmarkName: string
   bookmarks: MapBookmark[]
+  activeLayers?: AtlasLayer[]
+  activeScopeName?: string
   onBookmarkNameChange: (value: string) => void
   onSaveView: () => void
   onRestoreBookmark: (bookmark: MapBookmark) => void
@@ -26,6 +29,8 @@ interface SavedViewsPanelProps {
 export function SavedViewsPanel({
   bookmarkName,
   bookmarks,
+  activeLayers = [],
+  activeScopeName,
   onBookmarkNameChange,
   onSaveView,
   onRestoreBookmark,
@@ -110,6 +115,15 @@ export function SavedViewsPanel({
           private.
         </p>
       </div>
+
+      <BriefingCardExporter
+        context={{
+          title: bookmarkName || activeScopeName || 'Current Map View',
+          scopeName: activeScopeName || bookmarkName || 'Active Analytical Scope',
+          activeLayers: activeLayers.length > 0 ? activeLayers : (bookmarks[0]?.layers ?? []),
+          excludeGoogleLayer3: true,
+        }}
+      />
     </div>
   )
 }

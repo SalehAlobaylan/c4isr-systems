@@ -151,6 +151,9 @@ func (s *Service) HandleObservationReceived(ctx context.Context, ev events.Obser
 
 	now := s.now()
 	for _, zone := range zones {
+		if !zoneMatchesAreaKind(zone, ev.AreaKind) {
+			continue
+		}
 		// A duplicate replay must not re-announce the same overlap. A retry is
 		// the exception: it means a prior publish failed and the evidence is
 		// being re-driven, so the operator is owed the alert.
@@ -170,5 +173,42 @@ func (s *Service) HandleObservationReceived(ctx context.Context, ev events.Obser
 			AreaM2:        ev.AreaMeters2,
 			Center:        ev.AreaCenter,
 		})
+	}
+}
+
+// zoneMatchesAreaKind filters domain-scoped geofences (those declaring
+// metadata.allowedAreaKinds) so e.g. an oil slick never triggers an aviation
+// GNSS corridor alert. Geofences without allowedAreaKinds remain general-purpose.
+func zoneMatchesAreaKind(g Geofence, areaKind string) bool {
+	if g.Metadata == nil {
+		return true
+	}
+	raw, exists := g.Metadata["allowedAreaKinds"]
+	if !exists || raw == nil {
+		return true
+	}
+	switch allowed := raw.(type) {
+	case []string:
+		if len(allowed) == 0 {
+			return true
+		}
+		for _, k := range allowed {
+			if k == areaKind {
+				return true
+			}
+		}
+		return false
+	case []any:
+		if len(allowed) == 0 {
+			return true
+		}
+		for _, item := range allowed {
+			if k, ok := item.(string); ok && k == areaKind {
+				return true
+			}
+		}
+		return false
+	default:
+		return true
 	}
 }

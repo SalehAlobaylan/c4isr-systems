@@ -71,6 +71,12 @@ const (
 	TopicScenarioRunStarted = "scenario.run.started"
 	TopicScenarioRunUpdated = "scenario.run.updated"
 	TopicScenarioRunEnded   = "scenario.run.ended"
+
+	TopicProcessQueued    = "process.queued"
+	TopicProcessProgress  = "process.progress"
+	TopicProcessCompleted = "process.completed"
+	TopicProcessFailed    = "process.failed"
+	TopicProcessCanceled  = "process.canceled"
 )
 
 // AllTopics lists every topic this package defines. Used by subscribers that
@@ -108,6 +114,11 @@ func AllTopics() []string {
 		TopicScenarioRunStarted,
 		TopicScenarioRunUpdated,
 		TopicScenarioRunEnded,
+		TopicProcessQueued,
+		TopicProcessProgress,
+		TopicProcessCompleted,
+		TopicProcessFailed,
+		TopicProcessCanceled,
 	}
 }
 
@@ -580,6 +591,31 @@ type ScenarioRunEnded struct {
 }
 
 func (ScenarioRunEnded) Topic() string { return TopicScenarioRunEnded }
+
+// ---------------------------------------------------------------------------
+// Background processes (OGC API - Processes lifecycle)
+// ---------------------------------------------------------------------------
+
+// ProcessLifecycle reports queued/progress/completed/failed/canceled updates
+// for captures, imagery jobs, and operational solution runs.
+type ProcessLifecycle struct {
+	At             time.Time
+	EventTopic     string
+	ProcessID      string
+	SourceID       string
+	Kind           string
+	Title          string
+	Progress       float64
+	Stage          string
+	CompletedUnits *int
+	TotalUnits     *int
+	SkippedUnits   *int
+	FindingsSoFar  *int
+	ErrorCode      string
+}
+
+func (e ProcessLifecycle) Topic() string         { return e.EventTopic }
+func (e ProcessLifecycle) OccurredAt() time.Time { return e.At }
 
 func (e SourceCreated) OccurredAt() time.Time { return e.At }
 

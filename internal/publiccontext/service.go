@@ -196,15 +196,19 @@ func (s Service) List(ctx context.Context, kind, bbox string, regions ...string)
 	}
 	// Choose current revision before spatial filtering so an older location cannot
 	// reappear after its provider correction moved outside the selected AOI.
-	revisionPredicate := ""
+	// Use the maintained public_context_heads fast-path when no historical/EONET
+	// revision filter overrides head selection.
+	var sql string
 	if temporal, ok := queryscope.From(ctx); ok && kind == "REPORT" && (temporal.Mode == "historical" || temporal.RevisionView == "known_at" || temporal.Interval.To.Before(temporal.EvaluatedAt.Add(-5*time.Minute))) {
-		revisionPredicate = ` WHERE kind='REPORT' AND EXISTS (SELECT 1 FROM public_evidence p WHERE (p.id,p.scope_id)=(public_context_records.evidence_id,public_context_records.scope_id) AND p.document#>>'{context,extractionMethod}'='nasa-eonet-floods-v1')`
+		revisionPredicate := ` WHERE kind='REPORT' AND EXISTS (SELECT 1 FROM public_evidence p WHERE (p.id,p.scope_id)=(public_context_records.evidence_id,public_context_records.scope_id) AND p.document#>>'{context,extractionMethod}'='nasa-eonet-floods-v1')`
 		if temporal.AsOf != nil {
 			args = append(args, *temporal.AsOf)
 			revisionPredicate += ` AND EXISTS (SELECT 1 FROM public_evidence_catalog c WHERE (c.evidence_id,c.scope_id)=(public_context_records.evidence_id,public_context_records.scope_id) AND c.published_at<=$` + strconv.Itoa(len(args)) + `)`
 		}
+		sql = `WITH latest AS(SELECT DISTINCT ON(source_id,record_key) evidence_id FROM public_context_records` + revisionPredicate + ` ORDER BY source_id,record_key,revision_at DESC,known_at DESC,evidence_id DESC) ` + selectEntry + `JOIN latest l ON l.evidence_id=r.evidence_id WHERE ($1='' OR r.kind=$1)` + predicate + ` ORDER BY r.valid_from DESC,r.evidence_id LIMIT 101`
+	} else {
+		sql = strings.Replace(selectEntry, "FROM public_context_records r ", "FROM public_context_heads r ", 1) + `WHERE ($1='' OR r.kind=$1)` + predicate + ` ORDER BY r.valid_from DESC,r.evidence_id LIMIT 101`
 	}
-	sql := `WITH latest AS(SELECT DISTINCT ON(source_id,record_key) evidence_id FROM public_context_records` + revisionPredicate + ` ORDER BY source_id,record_key,revision_at DESC,known_at DESC,evidence_id DESC) ` + selectEntry + `JOIN latest l ON l.evidence_id=r.evidence_id WHERE ($1='' OR r.kind=$1)` + predicate + ` ORDER BY r.valid_from DESC,r.evidence_id LIMIT 101`
 	rows, err := platformdb.Scoped(s.Pool).Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err

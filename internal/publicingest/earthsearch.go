@@ -119,6 +119,22 @@ func DecodeEarthSearch(raw []byte, in FetchRequest) (Page, error) {
 				m.RasterBands[target] = band
 			}
 		}
+		// Retain optional SWIR and Red-Edge bands for arid burn/flood/industrial indices
+		// (RBR, BAIS2, MNDWI, NDMI, NDBI) without rejecting minimal 5-band fixtures.
+		for key, target := range map[string]string{"rededge2": "B06_20m", "rededge3": "B07_20m", "nir08": "B8A_20m", "swir16": "B11_20m", "swir22": "B12_20m"} {
+			a, ok := f.Assets[key]
+			if !ok {
+				continue
+			}
+			u, e := url.Parse(a.Href)
+			if e != nil || u.Scheme != "https" || u.Host != "e84-earth-search-sentinel-data.s3.us-west-2.amazonaws.com" || !strings.HasPrefix(u.Path, "/sentinel-2-c1-l2a/") || strings.Contains(u.Path, "..") || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+				return fail()
+			}
+			m.Assets[target] = SceneAsset{a.Href, a.Type}
+			if len(a.Bands) == 1 && a.Bands[0].NoData != nil && a.Bands[0].Scale != nil && *a.Bands[0].Scale > 0 && a.Bands[0].Offset != nil {
+				m.RasterBands[target] = a.Bands[0]
+			}
+		}
 		doc, _ := json.Marshal(m)
 		at := f.Properties.At
 		out.Records = append(out.Records, Record{ProviderRecordID: f.ID, OriginalRecord: original, ObservedAt: &at, ProviderUpdatedAt: f.Properties.Updated, ReferenceURL: reference, Scene: doc})

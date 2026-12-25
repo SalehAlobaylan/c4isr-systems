@@ -75,7 +75,11 @@ tasks:
   dev:
     desc: Start the map API, web application, unified 3D simulation hub and public workers
     cmds:
-      - python scripts/ops/local.py dev
+      - python scripts/ops/local.py dev --with-sim
+  dev:intel:
+    desc: Start the map-only Public Context & Intelligence workspace without Python simulation services
+    cmds:
+      - python scripts/ops/local.py dev --profile map --no-sim
   dev:sim-hub:
     desc: Start the unified Python simulation compute hub (sim + coverage + salvo + bench) on http://127.0.0.1:8765
     cmds:

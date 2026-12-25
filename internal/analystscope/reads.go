@@ -119,11 +119,9 @@ func (s Service) Read(ctx context.Context, in ReadInput) (ReadSnapshot, error) {
 	}
 	sort.Strings(in.Families)
 	now := time.Now().UTC()
-	// Only expired ephemeral manifests are reclaimed here. Durable scope, area,
-	// evidence and authored content are never subject to this housekeeping.
-	if _, e := s.Pool.Exec(ctx, `DELETE FROM analyst_read_snapshots WHERE expires_at<clock_timestamp()`); e != nil {
-		return out, e
-	}
+	// Only expired ephemeral manifests are reclaimed asynchronously here; capacity
+	// pressure still reclaims synchronously inside reads.Save.
+	reads.ReclaimExpired(ctx, s.Pool)
 	e := db.RepeatableRead(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, e := tx.Exec(ctx, `SET LOCAL statement_timeout='12s'`); e != nil {
 			return e

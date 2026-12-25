@@ -192,6 +192,18 @@ export function MapRail({
             <span className="map-rail-label">Places</span>
           </button>
 
+          <button
+            type="button"
+            className="map-rail-item"
+            aria-label="Operational Solutions"
+            aria-pressed={drawerOpen && activePanel === 'ops'}
+            onClick={() => onTogglePanel('ops', 'Operational Solutions')}
+            title="Road triage, Maritime SAR+AIS MDA, Oil-slick warning, Desert mobility & GNSS EW"
+          >
+            <RadarIcon className="size-4" />
+            <span className="map-rail-label">Ops</span>
+          </button>
+
           <div className="map-rail-divider" aria-hidden="true" />
 
           {/* Analysis & Workbenches */}

@@ -2,6 +2,8 @@ import {useState, type FormEvent} from 'react'
 import {useAPI} from '@/lib/api'
 import type {components} from '@/lib/openapi.generated'
 import {useWorkspace} from '@/lib/workspaceContext'
+import {RetainedEvidenceFields} from './RetainedEvidenceFields'
+import {operationalClient, type OperationalSolutionRun} from './map-panels/operationalClient'
 
 type Release = components['schemas']['EnvironmentRelease']
 type Result = components['schemas']['RegionalResponseReview']
@@ -15,10 +17,12 @@ const stateLabel = (value: string) => value.replaceAll('-', ' ')
 
 export function RegionalResponseReview({release}: {release: Release}) {
   const api = useAPI()
-  const {signal} = useWorkspace()
+  const {signal, session} = useWorkspace()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [result, setResult] = useState<Result>()
+  const [satTriage, setSatTriage] = useState<OperationalSolutionRun | null>(null)
+  const [satBusy, setSatBusy] = useState(false)
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -53,17 +57,47 @@ export function RegionalResponseReview({release}: {release: Release}) {
     <summary>Regional response and coastal evidence</summary>
     <form onSubmit={event => void submit(event)} onChange={() => {setResult(undefined); setError('')}}>
       <fieldset disabled={busy} className="space-y-2">
-        <label className="block">Source ID<input name="sourceId" className="atlas-field" maxLength={128} required /></label>
-        <label className="block">Reviewed admission ID<input name="admissionId" className="atlas-field" maxLength={128} required /></label>
-        <label className="block">Regional package SHA-256<input name="inputSha256" className="atlas-field" pattern="[A-Fa-f0-9]{64}" required /></label>
+        <RetainedEvidenceFields release={release} shaLabel="Regional package SHA-256" fileLabel="Reviewed regional JSON" />
         <label className="block">Evidence cutoff in UTC<input name="knownAt" className="atlas-field" type="datetime-local" step={1} required /></label>
         <label className="block">Additional staffing assumption, slots<input name="staffedSlots" className="atlas-field" type="number" min={0} max={128} step={1} /></label>
-        <label className="block">Reviewed regional JSON<input name="file" type="file" className="atlas-field" accept=".json,application/json" required /></label>
         <button className="ux-button" type="submit">{busy ? 'Reviewing…' : 'Compare regional evidence'}</button>
       </fieldset>
     </form>
     {error && <p role="alert">{error}</p>}
     {result && <RegionalResults value={result} />}
+    <details className="mt-2">
+      <summary>Corroborate with satellite road-closure triage (OPERA DSWx-S1 / MNDWI / NISAR)</summary>
+      <div className="mt-2 space-y-2 text-xs">
+        <p className="ux-muted">
+          Keeps <code>municipal_report</code>, <code>satellite_indicator</code>, and <code>field_inspector_verdict</code>{' '}
+          strictly separate while ranking emergency reachability dispatches.
+        </p>
+        <button
+          type="button"
+          className="ux-button text-xs"
+          disabled={satBusy}
+          onClick={async () => {
+            setSatBusy(true)
+            try {
+              setSatTriage(await operationalClient.runRoadTriage(session.resource, 'riyadh'))
+            } catch (e) {
+              setError(e instanceof Error ? e.message : 'Satellite road triage unavailable.')
+            } finally {
+              setSatBusy(false)
+            }
+          }}
+        >
+          {satBusy ? 'Running satellite triage…' : 'Run satellite road corroboration'}
+        </button>
+        {satTriage && (
+          <p role="status" className="font-mono">
+            Obstructed: {String(satTriage.summary.highConfidenceObstructed ?? 0)} · Elevated bridges passable:{' '}
+            {String(satTriage.summary.elevatedBridgesPassable ?? 0)} · Isolated Pop:{' '}
+            {Number(satTriage.summary.totalWorldPopIsolated ?? 0).toLocaleString()} ({satTriage.dataOrigin})
+          </p>
+        )}
+      </div>
+    </details>
   </details>
 }
 

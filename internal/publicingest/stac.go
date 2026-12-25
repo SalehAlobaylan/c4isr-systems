@@ -130,6 +130,17 @@ func DecodeSTAC(raw []byte, in FetchRequest) (Page, error) {
 			}
 			m.Assets[key] = SceneAsset{a.Href, a.Type}
 		}
+		for _, key := range []string{"B06_20m", "B07_20m", "B8A_20m", "B11_20m", "B12_20m"} {
+			a, ok := f.Assets[key]
+			if !ok {
+				continue
+			}
+			u, e := url.Parse(a.Href)
+			if e != nil || u.Scheme != "s3" || u.Host != "eodata" || !strings.HasPrefix(u.Path, "/Sentinel-2/MSI/L2A/") || strings.Contains(u.Path, "..") || u.RawQuery != "" || u.Fragment != "" || u.User != nil || len(a.Href) > 1500 {
+				return fail()
+			}
+			m.Assets[key] = SceneAsset{a.Href, a.Type}
+		}
 		doc, _ := json.Marshal(m)
 		observed := f.Properties.Acquired
 		page.Records = append(page.Records, Record{ProviderRecordID: f.ID, OriginalRecord: original, ObservedAt: &observed, ProviderUpdatedAt: f.Properties.Updated, ReferenceURL: "https://stac.dataspace.copernicus.eu/v1/collections/" + STACDataset + "/items/" + url.PathEscape(f.ID), Scene: doc})

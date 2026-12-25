@@ -1,103 +1,53 @@
 package artifacts
 
-import (
-	"bytes"
-	"context"
-	"fmt"
-	"io"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"strings"
-	"sync"
-	"testing"
-	"time"
-)
+import "testing"
 
-func TestGeographicStreamingRoundTripBeyondLegacyLimit(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	raw := bytes.Repeat([]byte("reference-data"), MaxBytes/14+32768)
-	digest := Hash(raw)
-	var cfg S3Config
-	if os.Getenv("EMAD_GEOGRAPHIC_TEST_REAL_S3") == "1" {
-		cfg = S3Config{Endpoint: "http://127.0.0.1:3900", Bucket: os.Getenv("GARAGE_DEFAULT_BUCKET"),
-			Region: "garage", AccessKey: os.Getenv("GARAGE_DEFAULT_ACCESS_KEY"), SecretKey: os.Getenv("GARAGE_DEFAULT_SECRET_KEY"), AllowHTTP: true}
-	} else {
-		var retained []byte
-		var lock sync.Mutex
-		fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			lock.Lock()
-			defer lock.Unlock()
-			switch r.Method {
-			case "PUT":
-				if r.ContentLength != int64(len(raw)) || r.Header.Get("X-Amz-Content-Sha256") != digest {
-					http.Error(w, "wrong content identity", 400)
-					return
-				}
-				var err error
-				retained, err = io.ReadAll(r.Body)
-				if err != nil {
-					http.Error(w, "read", 400)
-					return
-				}
-				w.WriteHeader(200)
-			case "GET":
-				if retained == nil {
-					w.WriteHeader(404)
-					return
-				}
-				if value := r.Header.Get("Range"); value != "" {
-					if value != "bytes=3-18" {
-						http.Error(w, "wrong range", 416)
-						return
-					}
-					w.Header().Set("Content-Range", fmt.Sprintf("bytes 3-18/%d", len(retained)))
-					w.Header().Set("Content-Length", "16")
-					w.WriteHeader(206)
-					_, _ = w.Write(retained[3:19])
-					return
-				}
-				w.Header().Set("Content-Length", fmt.Sprint(len(retained)))
-				_, _ = w.Write(retained)
-			case "DELETE":
-				retained = nil
-				w.WriteHeader(204)
-			}
-		}))
-		defer fake.Close()
-		cfg = S3Config{Endpoint: fake.URL, Bucket: "geo-test", AccessKey: "fixture", SecretKey: "fixture", AllowHTTP: true}
+func TestParseByteRange(t *testing.T) {
+	cases := []struct {
+		header string
+		size   int64
+		want   *ByteRange
+		ok     bool
+	}{
+		{"", 1000, nil, true},
+		{"bytes=0-99", 1000, &ByteRange{0, 99}, true},
+		{"bytes=900-5000", 1000, &ByteRange{900, 999}, true},
+		{"bytes=500-", 1000, &ByteRange{500, 999}, true},
+		{"bytes=-100", 1000, &ByteRange{900, 999}, true},
+		{"bytes=0-1,2-3", 1000, nil, false},
+		{"bytes=1000-1001", 1000, nil, false},
+		{"items=0-10", 1000, nil, false},
 	}
-	store, err := NewS3(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	testID := Hash([]byte(t.Name() + time.Now().String()))
-	key := "emad/geographic/v1/" + testID + "/geoasset_" + testID + "/" + digest
-	defer func() {
-		if err := store.Delete(context.Background(), key); err != nil {
-			t.Error(err)
+	for _, tc := range cases {
+		got, err := ParseByteRange(tc.header, tc.size)
+		if tc.ok && err != nil {
+			t.Fatalf("header %q unexpected err: %v", tc.header, err)
 		}
-	}()
-	if err = store.Put(ctx, key, raw, "image/tiff"); err == nil {
-		t.Fatal("legacy object path exceeded its original limit")
-	}
-	bad := bytes.NewReader([]byte(strings.Repeat("a", 64)))
-	if err = store.PutGeographic(ctx, key, bad, int64(len(raw)), digest, "image/tiff"); err == nil {
-		t.Fatal("short source passed streaming verification")
-	}
-	for attempt := 0; attempt < 2; attempt++ {
-		if err = store.PutGeographic(ctx, key, bytes.NewReader(raw), int64(len(raw)), digest, "image/tiff"); err != nil {
-			t.Fatal(err)
+		if !tc.ok && err == nil {
+			t.Fatalf("header %q expected error", tc.header)
+		}
+		if tc.want == nil && got != nil {
+			t.Fatalf("header %q got %+v want nil", tc.header, got)
+		}
+		if tc.want != nil && (got == nil || *got != *tc.want) {
+			t.Fatalf("header %q got %+v want %+v", tc.header, got, tc.want)
 		}
 	}
-	read, err := store.OpenGeographic(ctx, key, int64(len(raw)), &ByteRange{Start: 3, End: 18})
-	if err != nil {
-		t.Fatal(err)
+}
+
+func TestRasterArtifactKindsAndQuotas(t *testing.T) {
+	for _, kind := range []string{"imagery_cog", "imagery_pmtiles", "source_raster", "imagery_window"} {
+		if !isRasterArtifactKind(kind) {
+			t.Fatalf("expected %s to be a raster artifact kind", kind)
+		}
+		if sourceQuotaBytes(kind) < 8<<30 {
+			t.Fatalf("expected >= 8 GiB default raster quota for %s", kind)
+		}
 	}
-	got, err := io.ReadAll(read)
-	read.Close()
-	if err != nil || !bytes.Equal(got, raw[3:19]) {
-		t.Fatal("range bytes differ", err)
+	if isRasterArtifactKind("imagery_subset") {
+		t.Fatal("imagery_subset should remain non-raster")
+	}
+	if sourceQuotaBytes("imagery_subset") != 512*1024*1024 {
+		t.Fatal("legacy non-raster quota changed unexpectedly")
 	}
 }

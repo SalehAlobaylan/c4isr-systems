@@ -45,3 +45,19 @@ test('truncated issue reports never certify an incompletely reported model',asyn
  for(let i=0;i<24;i++)d.materials.push({name:'Unused fixture material '+i})
  await assert.rejects(()=>validate(Buffer.from(JSON.stringify(d)),'model/gltf+json'),/validation_issue_budget/)
 })
+
+test('opt-in draco-3dtiles and articulated profiles stay strictly bounded while default static fails closed',async()=>{
+ const original=JSON.parse(await readFile(new URL('ground-tile.gltf',source),'utf8'))
+ const dracoDoc=structuredClone(original)
+ dracoDoc.extensionsUsed=['EXT_meshopt_compression']
+ await assert.rejects(()=>validate(Buffer.from(JSON.stringify(dracoDoc)),'model/gltf+json'),/unsupported_extension/)
+ const badExt=structuredClone(original)
+ badExt.extensionsUsed=['KHR_materials_pbrSpecularGlossiness']
+ await assert.rejects(()=>validate(Buffer.from(JSON.stringify(badExt)),'model/gltf+json',{profile:'draco-3dtiles'}),/unsupported_extension/)
+ const animDoc=structuredClone(original)
+ animDoc.animations=[{name:'radar_dish_spin',channels:[],samplers:[]}]
+ await assert.rejects(()=>validate(Buffer.from(JSON.stringify(animDoc)),'model/gltf+json'),/static_profile_only/)
+ const skinDoc=structuredClone(original)
+ skinDoc.skins=[{}]
+ await assert.rejects(()=>validate(Buffer.from(JSON.stringify(skinDoc)),'model/gltf+json',{profile:'articulated'}),/static_profile_only/)
+})

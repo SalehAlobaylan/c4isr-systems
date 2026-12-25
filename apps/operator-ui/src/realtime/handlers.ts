@@ -2,6 +2,7 @@ import type { QueryClient } from '@tanstack/react-query'
 
 import type { RealtimeEnvelope } from '@/lib/api'
 import { createQueryKeys } from '@/lib/queryKeys'
+import { processStore, type ProcessKind, type ProcessStatus } from '@/stores/processes'
 import { toast } from '@/stores/toasts'
 
 /**
@@ -31,6 +32,56 @@ export function applyRealtimeEvent(
   }
 
   switch (envelope.type) {
+    case 'process.queued':
+    case 'process.progress':
+    case 'process.completed':
+    case 'process.failed':
+    case 'process.canceled': {
+      const id = text('processId') ?? text('jobId') ?? text('id')
+      if (id) {
+        const statusMap: Record<string, ProcessStatus> = {
+          'process.queued': 'queued',
+          'process.progress': 'running',
+          'process.completed': 'completed',
+          'process.failed': 'failed',
+          'process.canceled': 'canceled',
+        }
+        const rawKind = text('kind')
+        const kind: ProcessKind =
+          rawKind === 'imagery_capture' ||
+          rawKind === 'imagery_analysis' ||
+          rawKind === 'acquisition' ||
+          rawKind === 'environment_build' ||
+          rawKind === 'simulation_run' ||
+          rawKind === 'operational_solution'
+            ? rawKind
+            : 'imagery_analysis'
+        const num = (k: string): number | undefined =>
+          typeof data[k] === 'number' && Number.isFinite(data[k]) ? (data[k] as number) : undefined
+        const status = statusMap[envelope.type] ?? 'running'
+        processStore.upsert({
+          id,
+          kind,
+          title: text('title') ?? `${kind.replaceAll('_', ' ')} · ${id.slice(-8)}`,
+          status,
+          progress: status === 'completed' ? 100 : Math.max(0, Math.min(100, num('progress') ?? 0)),
+          stage: text('stage') ?? text('progressMessage'),
+          completedUnits: num('completedUnits'),
+          totalUnits: num('totalUnits'),
+          skippedUnits: num('skippedUnits'),
+          findingsSoFar: num('findingsSoFar'),
+          errorCode: text('errorCode'),
+          cancelable: status === 'queued' || status === 'running',
+          updatedAt: envelope.occurredAt ?? new Date().toISOString(),
+        })
+        if (status === 'completed' || status === 'failed' || status === 'canceled') {
+          invalidate([...prefix, 'catalog', 'captures'])
+          invalidate([...prefix, 'imagery-jobs'])
+        }
+      }
+      break
+    }
+
     case 'source.created':
     case 'source.updated': {
       invalidate(queryKeys.sources.all)

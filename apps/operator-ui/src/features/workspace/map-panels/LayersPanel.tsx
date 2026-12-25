@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { Feature } from 'geojson'
 import { LOCAL_BASEMAP_ONLY } from '@/lib/api'
+import { annotationStore, useTacticalAnnotations } from '@/stores/annotations'
 import { layerInfo, type AtlasLayer, type RasterOverlay } from '../AtlasCanvas'
 import { dateLabel } from '../preferences'
 import type { PublicContextState } from '@/features/public-context/usePublicContext'
@@ -55,6 +56,8 @@ interface LayersPanelProps {
   onReferenceOpacityChange: (value: number) => void
   publicData: PublicContextState
   footprintCount?: number
+  operationalOverlayCount?: number
+  onClearOperationalOverlays?: () => void
 }
 
 const LAYER_GROUPS: ReadonlyArray<{ title: string; keys: AtlasLayer[] }> = [
@@ -98,13 +101,95 @@ export function LayersPanel({
   onReferenceOpacityChange,
   publicData,
   footprintCount = 0,
+  operationalOverlayCount = 0,
+  onClearOperationalOverlays,
 }: LayersPanelProps) {
   const [subTab, setSubTab] = useState<LayersSubTab>(initialTab)
+  const annotations = useTacticalAnnotations()
   const search = layerSearch.trim().toLowerCase()
   const filteredRefGroups = referenceGroups.filter((g) => g.name.toLowerCase().includes(search))
+  const activeCount = layers.length + rasters.length + annotations.length + operationalOverlayCount
 
   return (
     <div className="map-drawer-pane">
+      {/* On The Map active inventory stack (quick per-item clear or clear all overlays) */}
+      {!search && activeCount > 0 && (
+        <details className="map-inset-card" open>
+          <summary className="cursor-pointer text-xs font-semibold text-ink">
+            On the map ({activeCount} active)
+          </summary>
+          <div className="mt-2 space-y-1.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="ux-muted">
+                {layers.length} {layers.length === 1 ? 'layer' : 'layers'} · {rasters.length}{' '}
+                {rasters.length === 1 ? 'raster' : 'rasters'} · {annotations.length}{' '}
+                {annotations.length === 1 ? 'annotation' : 'annotations'}
+                {operationalOverlayCount > 0 ? ` · ${operationalOverlayCount} ops` : ''}
+              </span>
+              <button
+                type="button"
+                className="ux-button text-xs"
+                onClick={() => {
+                  onApplyPreset([])
+                  if (captureId) onCaptureIdChange('')
+                  if (compareId) onCompareIdChange('')
+                  if (annotations.length > 0) annotationStore.clearAll()
+                  if (operationalOverlayCount > 0) onClearOperationalOverlays?.()
+                }}
+              >
+                Clear overlays
+              </button>
+            </div>
+            <ul className="space-y-1">
+              {layers.map((key) => (
+                <li key={`active-layer-${key}`} className="flex items-center justify-between gap-2">
+                  <span className="truncate text-ink">{layerInfo[key]?.name ?? key}</span>
+                  <button
+                    type="button"
+                    className="ux-button text-xs"
+                    aria-label={`Remove ${layerInfo[key]?.name ?? key} from map`}
+                    onClick={() => onToggleLayer(key)}
+                  >
+                    Hide
+                  </button>
+                </li>
+              ))}
+              {rasters.map((r, idx) => (
+                <li key={`active-raster-${r.url}-${idx}`} className="flex items-center justify-between gap-2">
+                  <span className="truncate font-mono text-ink">Raster · {r.label}</span>
+                  <button
+                    type="button"
+                    className="ux-button text-xs"
+                    onClick={() => {
+                      if (r.role === 'quality') onQualityChange(false)
+                      else if (r.side === 'after') onCompareIdChange('')
+                      else onCaptureIdChange('')
+                    }}
+                  >
+                    Remove
+                  </button>
+                </li>
+              ))}
+              {annotations.slice(0, 6).map((a) => (
+                <li key={`active-ann-${a.id}`} className="flex items-center justify-between gap-2">
+                  <span className="truncate text-ink">
+                    {a.kind.toUpperCase()} · {a.label}
+                    {a.measurement ? ` (${a.measurement})` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    className="ux-button text-xs"
+                    onClick={() => annotationStore.remove(a.id)}
+                  >
+                    Clear
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </details>
+      )}
+
       {/* Global layer search: filters Evidence layers AND surfaces Reference geography immediately */}
       <label className="block">
         <span className="sr-only">Find a map layer</span>

@@ -2519,3 +2519,32 @@
   .emad-pillar { padding:22px; }
   .emad-home h1 { font-size:36px; }
 }
+
+/* Unlayered override so Alloy Pearl select fields in map drawers/panels never
+   inherit the unlayered .emad-workspace select rule or show a second native caret. */
+select.atlas-field {
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-height: 36px;
+  padding: 6px 32px 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--emad-border-subtle);
+  background-color: var(--emad-surface-panel);
+  color: var(--emad-text-primary);
+  font-size: 13px;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%23576b80' d='M2.5 4.5L6 8l3.5-3.5z'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 12px 12px;
+}
+select.atlas-field::picker-icon {
+  display: none;
+}
